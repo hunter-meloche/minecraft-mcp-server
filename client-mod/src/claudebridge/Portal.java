@@ -1,6 +1,7 @@
 package claudebridge;
 
 import baritone.api.pathing.goals.GoalBlock;
+import claudebridge.PortalStep.Cell;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -223,83 +224,47 @@ public final class Portal {
         return out;
     }
 
-    // ---------------------------------------------------------------- the step out
+    // ---------------------------------------------------------------- the step out (PortalStep chooses)
 
-    /** A cell, as the step out judges it. */
-    enum Cell { OPEN, FLOOR, LAVA_FIRE, PORTAL, OTHER }
-
-    /** Where the step out goes: through `via` (one out) to `to` (two out), on that side. */
+    /** Where the step out goes: through `via` (one out) to `to` (two out), on that side; a cell one out is both. */
     record StepOut(BlockPos via, BlockPos to, Direction side) { }
 
-    static boolean passable(Cell c) { return c == Cell.OPEN || c == Cell.PORTAL; }
-
-    /** A cell to stand in: a floor under it, its feet and head open (not in a portal). */
-    static boolean standable(Function<BlockPos, Cell> cell, BlockPos feet) {
-        return cell.apply(feet.below()) == Cell.FLOOR && cell.apply(feet) == Cell.OPEN && cell.apply(feet.above()) == Cell.OPEN;
-    }
-
-    /** One walking step from `a` to `b` (feet): a block up or down at most, with head room for the jump or the drop. */
-    static boolean step(Function<BlockPos, Cell> cell, BlockPos a, BlockPos b) {
-        int dy = b.getY() - a.getY();
-        if (Math.abs(dy) > 1 || !standable(cell, b)) return false;
-        if (dy == 1 && !passable(cell.apply(a.above(2)))) return false;
-        return dy != -1 || passable(cell.apply(b.above(2)));
-    }
-
-    /** No lava or fire within 1 of the cell's feet and head. */
-    static boolean safe(Function<BlockPos, Cell> cell, BlockPos feet) {
-        for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++) for (int dy = -1; dy <= 2; dy++) {
-            if (cell.apply(feet.offset(dx, dy, dz)) == Cell.LAVA_FIRE) return false;
-        }
-        return true;
-    }
-
-    /**
-     * Where to step out of a portal just arrived in: two blocks out across its plane from a bottom cell (the one nearest
-     * the bot first), on a floor with two open cells over it, no lava or fire within 1, by a walk of plain steps (a block
-     * up or down). The preferred side first, then the other. Null: neither side has such a cell: stand still. Pure.
-     */
+    /** Where to step out of a portal just arrived in (PortalStep.stepOut: two out, else one out). Null: stand still. */
     static StepOut stepOut(Shape portal, double fromX, double fromZ, Function<BlockPos, Cell> cell, Direction prefer) {
-        List<BlockPos> cols = new ArrayList<>(portal.bottom());
-        cols.sort(Comparator.comparingDouble(b -> Math.hypot(b.getX() + 0.5 - fromX, b.getZ() + 0.5 - fromZ)));
-        Direction[] sides = portal.sides();
-        if (prefer == sides[1]) sides = new Direction[]{sides[1], sides[0]};
-        for (Direction side : sides) {
-            for (BlockPos p : cols) {
-                for (int dy1 : new int[]{0, -1, 1}) {
-                    BlockPos via = p.relative(side).offset(0, dy1, 0);
-                    if (!step(cell, p, via)) continue;
-                    for (int dy2 : new int[]{0, -1, 1}) {
-                        BlockPos to = via.relative(side).offset(0, dy2, 0);
-                        if (step(cell, via, to) && safe(cell, to)) return new StepOut(via, to, side);
-                    }
-                }
-            }
-        }
-        return null;
+        return stepOf(portal, PortalStep.stepOut(stepCells(portal), stepSides(portal), fromX, fromZ, stepCell(cell), stepSide(prefer)));
     }
 
-    /**
-     * Out of a portal only to go in again (portal.enter started in it): a cell a step out across its plane from a bottom
-     * cell (the one nearest the bot first) to stand in for a moment, and that bottom cell to walk out from. Fire or lava
-     * beside it is no bar here, only in it (standable): the body stands in the cell's middle, and staying in the portal
-     * can never take the bot through. Null: no cell beside it at all. Pure.
-     *
-     * Nov 20: fire on the netherrack by its Nether portal (one beside the east column, two a step out of the west's)
-     * left stepOut no cell, and the bot stood in the portal 20 s a try, stranded down there for good.
-     */
+    /** Out of a portal only to go in again (PortalStep.stepAside): `via` to stand in, `to` the bottom cell to walk out from. */
     static StepOut stepAside(Shape portal, double fromX, double fromZ, Function<BlockPos, Cell> cell) {
-        List<BlockPos> cols = new ArrayList<>(portal.bottom());
-        cols.sort(Comparator.comparingDouble(b -> Math.hypot(b.getX() + 0.5 - fromX, b.getZ() + 0.5 - fromZ)));
-        for (BlockPos p : cols) {
-            for (Direction side : portal.sides()) {
-                for (int dy : new int[]{0, -1, 1}) {
-                    BlockPos via = p.relative(side).offset(0, dy, 0);
-                    if (step(cell, p, via)) return new StepOut(via, p, side);
-                }
-            }
-        }
-        return null;
+        return stepOf(portal, PortalStep.stepAside(stepCells(portal), stepSides(portal), fromX, fromZ, stepCell(cell)));
+    }
+
+    private static List<PortalStep.At> stepCells(Shape portal) {
+        List<PortalStep.At> out = new ArrayList<>();
+        for (BlockPos b : portal.bottom()) out.add(new PortalStep.At(b.getX(), b.getY(), b.getZ()));
+        return out;
+    }
+
+    private static BlockPos block(PortalStep.At a) { return new BlockPos(a.x(), a.y(), a.z()); }
+
+    private static PortalStep.Side stepSide(Direction d) {
+        return d == null ? null : new PortalStep.Side(d.getStepX(), d.getStepZ());
+    }
+
+    private static PortalStep.Side[] stepSides(Shape portal) {
+        Direction[] sides = portal.sides();
+        return new PortalStep.Side[]{stepSide(sides[0]), stepSide(sides[1])};
+    }
+
+    private static Function<PortalStep.At, Cell> stepCell(Function<BlockPos, Cell> cell) {
+        return a -> cell.apply(block(a));
+    }
+
+    private static StepOut stepOf(Shape portal, PortalStep.Out o) {
+        if (o == null) return null;
+        Direction side = null;
+        for (Direction d : portal.sides()) if (d.getStepX() == o.side().dx() && d.getStepZ() == o.side().dz()) side = d;
+        return new StepOut(block(o.via()), block(o.to()), side);
     }
 
     /** Live: a cell of the level as the step out judges it. */
@@ -313,7 +278,7 @@ public final class Portal {
             // open, but not a trap: a cobweb holds, a berry bush and a wither rose hurt, powder snow swallows
             return s.is(Blocks.COBWEB) || s.is(Blocks.SWEET_BERRY_BUSH) || s.is(Blocks.WITHER_ROSE) || s.is(Blocks.POWDER_SNOW) ? Cell.OTHER : Cell.OPEN;
         }
-        // a floor that hurts to stand on is no floor
+        // a floor that hurts to stand on is no floor; a fence's or a wall's top is no sturdy face: neither floor nor open
         if (s.is(Blocks.MAGMA_BLOCK) || s.getBlock() instanceof net.minecraft.world.level.block.CampfireBlock) return Cell.OTHER;
         return s.isFaceSturdy(level, p, Direction.UP) ? Cell.FLOOR : Cell.OTHER;
     }
@@ -364,6 +329,12 @@ public final class Portal {
         m.options.keySprint.setDown(false);
     }
 
+    /** Whether the body is in a cell's column, its middle within `within` of the cell's across the ground (steer's "there"). */
+    private static boolean near(LocalPlayer me, BlockPos to, double within) {
+        double dx = to.getX() + 0.5 - me.getX(), dz = to.getZ() + 0.5 - me.getZ();
+        return Math.hypot(dx, dz) < within && me.blockPosition().getX() == to.getX() && me.blockPosition().getZ() == to.getZ();
+    }
+
     /** Walk with the keys toward a cell's centre (no pathing: a step or two); true once in the cell, near its centre. */
     private static boolean steer(Minecraft m, LocalPlayer me, BlockPos to) {
         return steer(m, me, to, 0.3);
@@ -372,7 +343,7 @@ public final class Portal {
     /** The same, `within` of the centre (0.15: the body clear of the cells beside it). */
     private static boolean steer(Minecraft m, LocalPlayer me, BlockPos to, double within) {
         double dx = to.getX() + 0.5 - me.getX(), dz = to.getZ() + 0.5 - me.getZ();
-        if (Math.hypot(dx, dz) < within && me.blockPosition().getX() == to.getX() && me.blockPosition().getZ() == to.getZ()) { releaseKeys(m); return true; }
+        if (near(me, to, within)) { releaseKeys(m); return true; }
         me.setYRot((float) Math.toDegrees(Math.atan2(-dx, dz)));
         m.options.keyUp.setDown(true);
         m.options.keySprint.setDown(false);
@@ -387,9 +358,9 @@ public final class Portal {
 
     /**
      * Into the portal and through it: a careful walk (nothing placed or broken) into a bottom cell of it, standing still
-     * there until the level changes, the new level's load, then two steps out of the portal at the other end. Already
-     * standing in it (arrived and never stepped out): a step out first, since the server lets no one go back who has
-     * not left it.
+     * there until the level changes, the new level's load, then two steps out of the portal at the other end (one, when
+     * two out is shut on both sides: PortalStep.stepOut). Already standing in it (arrived and never stepped out): a step
+     * out first, since the server lets no one go back who has not left it.
      */
     static void enter(BridgeServer.Call c, Shape portal, BlockPos asked, String from, int timeoutTicks, double[] toward) {
         Ticker.add(new Ticker.Task() {
@@ -487,10 +458,17 @@ public final class Portal {
                     }
                     case STEP -> {
                         stepAge++;
-                        BlockPos goal = me.blockPosition().equals(out.via()) || stepAge > 25 || pastVia(me, arrived, out) ? out.to() : out.via();
-                        if (goal == out.to() && steer(m, me, out.to()) && me.blockPosition().equals(out.to())) return done(m, true, null);
-                        if (goal == out.via()) steer(m, me, out.via());
-                        if (stepAge > 60) { releaseKeys(m); return done(m, me.blockPosition().equals(out.to()), "the step out did not get all the way"); }
+                        // to `via` first, then on to `to`. A cell one out is both, and it is stood in within 0.15 of
+                        // its middle: the server takes a box in any part of a portal's cell for in it (NetherPortalBlock
+                        // keeps the whole-cell getEntityInsideCollisionShape), and 0.3 off toward the portal the body
+                        // (0.3 each way) still reaches 0.1 into that cell
+                        double window = out.to().equals(out.via()) ? 0.15 : 0.3;
+                        boolean on = me.blockPosition().equals(out.via()) || stepAge > 25 || pastVia(me, arrived, out);
+                        if (!on) steer(m, me, out.via());
+                        else if (steer(m, me, out.to(), window) && me.blockPosition().equals(out.to())) return done(m, true, null);
+                        // given up: stepped by the same test, in the cell and within its window (a body in the cell one
+                        // out but 0.2 off toward the portal still reaches into the portal's cell: not stepped)
+                        if (stepAge > 60) { releaseKeys(m); return done(m, near(me, out.to(), window) && me.blockPosition().equals(out.to()), "the step out did not get all the way"); }
                     }
                     default -> { return fail(m, "lost track"); }
                 }

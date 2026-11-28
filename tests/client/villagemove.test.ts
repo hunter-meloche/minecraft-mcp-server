@@ -12,7 +12,7 @@ import {
   HALL_WANTS, JUDGE_V, OUTPOST_CLEAR, VILLAGE_MADE, VILLAGE_RANGE, ZONES_NEAR, foldedInto, judgeVillage, knownVillage, noteSeen, noteVillage, outpostMade, peekVillages, pennedIn, rejudge, siteOpen,
   villagersLine, villagesOf, type LookZone, type Seen, type VillageLook, type VillageSite
 } from '../../src/client/brain/village.js';
-import { BOAT_PACE, DAY_MS, MOVE_BUDGET, closeUpGoal, homeMs, lastRailPlan, lookNeedMs, moveNeedMs, searchNeedMs, tooFarFrom, tooFarWord, villagersTask } from '../../src/client/brain/villagemove.js';
+import { BOAT_PACE, DAY_MS, MOVE_BUDGET, VIEWPOINT_MS, closeUpGoal, homeMs, lastRailPlan, lookNeedMs, lookPlan, lookShort, moveNeedMs, searchNeedMs, tooFarFrom, tooFarWord, viewpointsFrom, villagersTask } from '../../src/client/brain/villagemove.js';
 import { railsText } from '../../src/client/brain/railroute.js';
 import { peekLine, railsHomeLine, railsTask, type RailLine } from '../../src/client/brain/railshome.js';
 import { pick, workGoals } from '../../src/client/brain/work.js';
@@ -2697,6 +2697,35 @@ test('D1 fix: an ominous banner by a village is the judge\'s, not an outpost to 
   l3.t += 21 * MINUTE;
   t.regex(await rungAt(l3), /turned back .*: a pillager outpost/);
   t.like(w3.work!.dry['villagers:village -693,2262'], { n: 2 }, 'the wait 40 minutes now, not 20 again');
+});
+
+test('LIVE Nov 28: a whole look\'s plan walks the corners lookVillage walks (its box\'s, 40 in, the farthest from where it has looked first, up to four); the west village four, its need the most its walks ask; a small village none, its need as before', (t) => {
+  // the west village as the judge last saw it (140 x 122), and the markers' 16 round it: 172 x 154, 12 x 11 = 132 chunks
+  const west: VillageSite = { x: -693, y: 69, z: 2262, seenAt: T0, area: { x1: -773, z1: 2204, x2: -634, z2: 2325 } };
+  const box = { x1: -789, z1: 2188, x2: -618, z2: 2341 };
+  const corners = [{ x: -749, z: 2301 }, { x: -749, z: 2228 }, { x: -658, z: 2301 }, { x: -658, z: 2228 }];
+  t.deepEqual(viewpointsFrom(box, [{ x: -693, z: 2262 }]).map(v => v.c), [corners[0], corners[1], corners[2], corners[3]]);
+  t.deepEqual(viewpointsFrom(box, [{ x: -693, z: 2262 }, corners[0]]).map(v => v.c), [corners[1], corners[2], corners[3]]);
+  const plan = lookPlan(west, HOME);
+  t.deepEqual(plan.viewpoints, corners, 'each corner in the order lookVillage takes them (viewpointsFrom, one function)');
+  // the most of its asks is the fourth walk's: out 164 (55 s), the scans 60 s, the first three walks 258 (86 s), the
+  // fourth asked with VIEWPOINT_MS and home from the corner it goes to, 118 off (39 s)
+  const walk = (a: { x: number; z: number }, b: { x: number; z: number }) => horiz(a, b) / 3 * 1000;
+  const legs = walk(west, corners[0]) + walk(corners[0], corners[1]) + walk(corners[1], corners[2]);
+  t.is(plan.ms, Math.round(walk(HOME, west) + lookNeedMs(0) + legs + VIEWPOINT_MS + walk(corners[3], HOME)));
+  t.is(plan.ms, 315_025);
+  t.is(lookShort(west, HOME, plan.ms), undefined, 'at the limit it fits');
+  t.is(lookShort(west, HOME, plan.ms - 1), 'a whole look at the village at (-693, 69, 2262) needs 316 s (4 viewpoints round it), 315 s in hand: on a morning');
+  t.true(plan.ms <= DAY_MS, 'a morning holds it');
+  // a village seen from its middle (its box 93 x 93 round its bell): no walk, the look's need as before
+  const small: VillageSite = { x: -693, y: 69, z: 2262, seenAt: T0, area: { x1: -723, z1: 2232, x2: -663, z2: 2292 } };
+  t.deepEqual(lookPlan(small, HOME), { ms: lookNeedMs(horiz(small, HOME)), viewpoints: [] });
+  // no area yet: the ground the site covers (64 round its middle, 88 judged with none): the west village's four again
+  t.is(lookPlan({ x: -693, y: 69, z: 2262, seenAt: T0 }, HOME).viewpoints.length, 4);
+  // a box wider than four corners' walks: VIEWPOINTS walks at the most, and said as more than a day holds when it is
+  const huge: VillageSite = { x: -693, y: 69, z: 2262, seenAt: T0, area: { x1: -893, z1: 2062, x2: -493, z2: 2462 } };
+  t.is(lookPlan(huge, { x: -693, z: 1900 }).viewpoints.length, 4);
+  t.regex(lookShort(huge, { x: -693, z: 1500 }, DAY_MS) ?? '', /needs \d+ s \(4 viewpoints round it\), 560 s in hand: more than a whole day holds \(560 s\)$/);
 });
 
 test('D1 fix: a re-look keeps the walk home: no viewpoint walked to that the day would not bring it home from; a village found too late in the day is looked at on the next run, from that stop', async (t) => {

@@ -4,7 +4,7 @@ import type { VillageSite } from '../../src/client/brain/village.js';
 import { endTrip, fetchOf, peekFetch, restoreOrder, wardOut, type Change, type FetchMemory, type Trip, type Ward } from '../../src/client/brain/fetch.js';
 import { fetchRun, laneWhy, leadOn, prep, prepSite } from '../../src/client/brain/lure.js';
 import { Ground } from '../../src/client/brain/boatroute.js';
-import { yardWay, type YardGround } from '../../src/client/brain/villagerwalk.js';
+import { isStand, stand, step, yardWay, type YardGround } from '../../src/client/brain/villagerwalk.js';
 import fs from 'fs';
 import path from 'path';
 import { variantOf } from '../../src/client/brain/village.js';
@@ -1673,18 +1673,165 @@ test('S1 review #12 (E13\'s real-yard pin): the yard as the bot read it on Nov 2
     got[side] = `lane ${lane ?? 'free'}; way ${w.ok ? `${w.len} cells` : w.text}`;
   }
   t.log(Object.entries(got).map(([k, v]) => `${k}: ${v}`).join('\n'));
-  // (the north, east and west lanes run into the land's own rise 3 out: not the bot's to dig, so not those gates; the
-  // south lane is free, and its way waits on the cobblestone at (-553, 63, 2192), a stray of the bot's inside the fence:
-  // the tidy round's, or the lead's. On THIS yard the first live PREP would decline with these words. The live yard is
-  // no longer it: on Nov 27 it grew 16 north (z1 2103, the north gate at (-549, 63, 2103), the chapel in the new strip),
-  // so this pins the code on the Nov 25 ground only; rollout step 3 wants a fresh dump and these checks run on it first)
-  t.regex(got.north, /^lane dirt in the north gate's lane at \(-549, 63, 2116\), 3 outside the fence: not the bot's to dig; way \d+ cells$/);
-  t.regex(got.east, /^lane dirt in the east gate's lane at \(-530, 63, 2183\), 3 outside the fence: not the bot's to dig; /);
-  t.regex(got.west, /^lane dirt in the west gate's lane at \(-568, 63, 2183\), 3 outside the fence: not the bot's to dig; /);
+  // (the north and west lanes run into the land's own rise 3 out, 5 and 3 high: no step a villager climbs and not the
+  // bot's to dig, so not those gates; the east lane's dirt 3 out is the land's floor, a step of one (Nov 28's rule), but
+  // the cobblestone over it at head height is not the bot's to dig (the overhang the lead dug by Nov 28); the south lane
+  // is free, and its way waits on the cobblestone at (-553, 63, 2192), a stray of the bot's inside the fence: the tidy
+  // round's, or the lead's. On THIS yard the first live PREP would decline with these words. The live yard is no longer
+  // it: on Nov 27 it grew 16 north (z1 2103, the north gate at (-549, 63, 2103), the chapel in the new strip), so this
+  // pins the code on the Nov 25 ground only; the Nov 28 dump's test below is the live yard's)
+  t.regex(got.north, /^lane a rise of 5 at \(-549, 68, 2116\) in the north gate's lane, 3 outside the fence: the land's own, not the bot's to dig; way \d+ cells$/);
+  t.regex(got.east, /^lane cobblestone in the east gate's lane at \(-530, 64, 2183\), 3 outside the fence: not the bot's to dig; /);
+  t.regex(got.west, /^lane a rise of 3 at \(-568, 66, 2183\) in the west gate's lane, 3 outside the fence: the land's own, not the bot's to dig; /);
   t.regex(got.south, /^lane free; way .*\(cobblestone of the bot's scaffold\) at \(-553, 63, 2192\)$/);
 });
 /** The portal's ring as built (4.7): x -564..-555, z 2145..2149. */
 const RING = { x1: -564, z1: 2145, x2: -555, z2: 2149 };
+
+// ------------------------------------------------------------------------------------------------ the land's step in a gate's lane (Nov 28)
+
+/** A gate's lane as laneWhy asks it, from the gate and its side (inner and outer 2 in and out). */
+function laneGate(gate: Pos, side: 'north' | 'east' | 'south' | 'west'): Parameters<typeof laneWhy>[2] {
+  const [dx, dz] = { north: [0, -1], east: [1, 0], south: [0, 1], west: [-1, 0] }[side];
+  return { gate, side, inner: { x: gate.x - 2 * dx, y: gate.y, z: gate.z - 2 * dz }, outer: { x: gate.x + 2 * dx, y: gate.y, z: gate.z + 2 * dz } } as Parameters<typeof laneWhy>[2];
+}
+/** laneWhy's context: the yard (its ground's y), what it says, and the bot's own blocks (`own`: the cells its record names; none: no own). */
+function laneCtx(yard: { x1: number; z1: number; x2: number; z2: number; y: number }, own?: Set<string>) {
+  const said: string[] = [], takes: { at: Pos; item: string; adopt: boolean }[] = [];
+  const ctx = {
+    world: { yard }, progress: (s: string) => { said.push(s); },
+    ...(own ? {
+      own: {
+        take: async (at: Pos, item: string, o: { adopt?: boolean } = {}) => {
+          takes.push({ at, item, adopt: !!o.adopt });
+          return own.has(key(at)) || o.adopt ? { ok: true, dug: true } : { ok: false, dug: false, reason: `the bot did not put that ${item} there` };
+        }
+      }
+    } : {})
+  } as unknown as Parameters<typeof laneWhy>[0];
+  return { ctx, said, takes };
+}
+
+test('S1 lane rule (Nov 28): the yard as the bot read it on Nov 28 after the lead dug the strays (tests/fixtures/yard-2026-11-28.json, the live dump trimmed to z 2097..2190): the east gate\'s lane runs up one onto the land\'s grass 3 out (-530, 63, 2183), a step a villager climbs: free, and its way to S_out found; the north and west lanes\' natural rises (4 and 3 high) still refuse; the real trip\'s look digs nothing there', async (t) => {
+  const d = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'tests', 'fixtures', 'yard-2026-11-28.json'), 'utf8')) as { yard: { x1: number; z1: number; x2: number; z2: number; y: number }; ground: Parameters<typeof Ground.fromDump>[0] };
+  const yardG: YardGround = { ...d.yard, built: [] };
+  const gates = { north: at(-549, 63, 2103), east: at(-533, 63, 2183), west: at(-565, 63, 2183) } as const;
+  const got: Record<string, string> = {};
+  for (const side of ['north', 'east', 'west'] as const) {
+    const g = Ground.fromDump(d.ground), gate = laneGate(gates[side], side);
+    const lane = await laneWhy(laneCtx(d.yard).ctx, g, gate, 'dry');
+    const w = yardWay(g, { gate: gate.gate, side, inner: gate.inner }, SOUT, { yard: yardG, ring: RING });
+    got[side] = `lane ${lane ?? 'free'}; way ${w.ok ? `${w.len} cells` : w.text}`;
+  }
+  t.log(Object.entries(got).map(([k, v]) => `${k}: ${v}`).join('\n'));
+  // (before the rule every look refused the east gate for "grass_block in the east gate's lane at (-530, 63, 2183)":
+  // the grass on its dirt is the land's ground one higher than the gate's, x -530 3 out, and the step down to the
+  // gate's floor at -531 is one the floor's walk lets by)
+  t.regex(got.east, /^lane free; way \d+ cells$/);
+  t.regex(got.north, /^lane a rise of 4 at \(-549, 67, 2100\) in the north gate's lane, 3 outside the fence: the land's own, not the bot's to dig; /);
+  t.regex(got.west, /^lane a rise of 3 at \(-568, 66, 2183\) in the west gate's lane, 3 outside the fence: the land's own, not the bot's to dig; /);
+  // the real trip's look at the gate (gateIn, 'dig'): free, and not a block asked of the bot's record (INV-6)
+  const { ctx, takes } = laneCtx(d.yard, new Set());
+  t.is(await laneWhy(ctx, Ground.fromDump(d.ground), laneGate(gates.east, 'east'), 'dig'), undefined);
+  t.deepEqual(takes, []);
+});
+
+/** A lawn round an east gate at (0, 63, 0), shut: grass at the yard's ground (62) over dirt, air from 63 up. */
+function lawn(): Ground {
+  const g = new Ground(58, 12);
+  for (let x = -8; x <= 6; x++) for (let z = -2; z <= 2; z++) for (let y = 58; y < 70; y++) g.set(x, y, z, y < 62 ? 'dirt' : y === 62 ? 'grass_block[snowy=false]' : 'air');
+  g.set(0, 63, 0, 'oak_fence_gate[facing=west,in_wall=false,open=false,powered=false]');
+  return g;
+}
+const LAWN_YARD = { x1: -30, z1: -10, x2: 0, z2: 10, y: 62 }, LAWN_GATE = laneGate(at(0, 63, 0), 'east');
+
+test('S1 lane rule (Nov 28): in a gate\'s lane more than 1 outside the fence the land\'s own ground standing on more of it is the lane\'s floor: a step of one passes, with room over it; a higher rise, a block over air, a step of the bot\'s cobblestone or dirt on it, and a step with no room over it still refuse', async (t) => {
+  const cases: { name: string; put: [number, number, number, string][]; why: RegExp | undefined }[] = [
+    { name: 'grass 3 out on dirt (the east gate\'s)', put: [[3, 62, 0, 'dirt'], [3, 63, 0, 'grass_block[snowy=false]']], why: undefined },
+    { name: 'dirt 2 out on dirt, a bump', put: [[2, 63, 0, 'dirt']], why: undefined },
+    { name: 'stone 3 out, grass on it 3 out (snowy)', put: [[3, 62, 0, 'stone'], [3, 63, 0, 'grass_block[snowy=true]'], [3, 64, 0, 'snow[layers=1]']], why: undefined },
+    { name: 'a rise of 2', put: [[3, 62, 0, 'dirt'], [3, 63, 0, 'dirt'], [3, 64, 0, 'grass_block[snowy=false]']], why: /^a rise of 2 at \(3, 65, 0\) in the east gate's lane, 3 outside the fence: the land's own/ },
+    { name: 'a rise of 3 (the west gate\'s)', put: [[3, 63, 0, 'dirt'], [3, 64, 0, 'dirt'], [3, 65, 0, 'grass_block[snowy=false]']], why: /^a rise of 3 at \(3, 66, 0\) in the east gate's lane/ },
+    { name: 'grass over air', put: [[3, 62, 0, 'air'], [3, 63, 0, 'grass_block[snowy=false]']], why: /^grass_block in the east gate's lane at \(3, 63, 0\)$/ },
+    { name: 'dirt over air', put: [[3, 62, 0, 'air'], [3, 63, 0, 'dirt']], why: /^dirt in the east gate's lane at \(3, 63, 0\), 3 outside the fence: not the bot's to dig$/ },
+    { name: 'a cobblestone step', put: [[3, 63, 0, 'cobblestone']], why: /^cobblestone in the east gate's lane at \(3, 63, 0\), 3 outside the fence: not the bot's to dig$/ },
+    { name: 'dirt on the bot\'s cobblestone', put: [[3, 62, 0, 'cobblestone'], [3, 63, 0, 'dirt']], why: /^dirt in the east gate's lane at \(3, 63, 0\), 3 outside the fence: not the bot's to dig$/ },
+    { name: 'grass on a plank', put: [[3, 62, 0, 'oak_planks'], [3, 63, 0, 'grass_block[snowy=false]']], why: /^grass_block in the east gate's lane at \(3, 63, 0\)$/ },
+    { name: 'no room over the step', put: [[3, 63, 0, 'grass_block[snowy=false]'], [3, 65, 0, 'oak_leaves[distance=1,persistent=false,waterlogged=false]']], why: /^oak_leaves over the land's step at \(3, 63, 0\) in the east gate's lane: no room over it$/ },
+    { name: 'a log at head height on the step', put: [[3, 63, 0, 'grass_block[snowy=false]'], [3, 64, 0, 'oak_log[axis=y]']], why: /^oak_log in the east gate's lane at \(3, 64, 0\)$/ },
+    { name: 'the land 1 out (the step against the gate): not a floor', put: [[1, 63, 0, 'grass_block[snowy=false]']], why: /^grass_block in the east gate's lane at \(1, 63, 0\)$/ },
+  ];
+  for (const c of cases) for (const how of ['dry', 'dig'] as const) {
+    const g = lawn();
+    for (const [x, y, z, b] of c.put) g.set(x, y, z, b);
+    const { ctx, takes } = laneCtx(LAWN_YARD, new Set());
+    const why = await laneWhy(ctx, g, LAWN_GATE, how);
+    if (c.why) t.regex(why ?? 'free', c.why, `${c.name} (${how})`);
+    else t.is(why, undefined, `${c.name} (${how})`);
+    // (nothing taken but by the record, INV-6: an ask of it without adopt more than 1 out, refused as nothing is named)
+    t.true(takes.every(k => !k.adopt && (k.at.x - LAWN_GATE.gate.x) >= 2), `${c.name} (${how}): ${JSON.stringify(takes)}`);
+  }
+});
+
+test('S1 lane rule (Nov 28): the bot\'s own dirt on the land\'s step in the lane (its record names it) is dug by the real look, as a stray, and the floor under it judged; the dry look plans on it as the land\'s, a rise of 2 (it errs on the side of no); the bot\'s stray 1 out against the gate is dug by its record as before', async (t) => {
+  const g = lawn();
+  g.set(3, 63, 0, 'dirt');
+  g.set(3, 64, 0, 'dirt');
+  g.set(1, 64, 0, 'cobblestone');
+  // (the bot's dirt on the land's and its cobblestone 1 out at head height, both named by its record: both dug. The
+  // land's dirt 3 out is a bank, so the cobblestone is not adopted, as tidy.ts has it: the record alone digs it)
+  const own = new Set([key(at(3, 64, 0)), key(at(1, 64, 0))]);
+  const { ctx, said, takes } = laneCtx(LAWN_YARD, own);
+  t.is(await laneWhy(ctx, g, LAWN_GATE, 'dig'), undefined);
+  t.log(said.join('\n'));
+  t.deepEqual(takes.map(k => `${key(k.at)} ${k.item}${k.adopt ? ' adopt' : ''}`), ['3,63,0 dirt', '3,64,0 dirt', '1,64,0 cobblestone']);
+  t.is(idOf(g.state(3, 64, 0) ?? ''), 'air', 'the bot\'s dirt dug');
+  t.is(idOf(g.state(3, 63, 0) ?? ''), 'dirt', 'the land\'s step stands');
+  t.true(said.some(x => /the dirt in the east gate's lane at \(3, 64, 0\) dug/.test(x)));
+  // the dry look: nothing asked, the two dirt the land's rise of 2
+  const dry = lawn();
+  dry.set(3, 63, 0, 'dirt');
+  dry.set(3, 64, 0, 'dirt');
+  t.regex(await laneWhy(laneCtx(LAWN_YARD).ctx, dry, LAWN_GATE, 'dry') ?? 'free', /^a rise of 2 at \(3, 65, 0\)/);
+});
+
+test('S1 lane rule, review L-1 (Nov 28): a step of one in a gate\'s lane passes only where the lead walker takes it, out and back (villagerwalk.ts step, the gate held open): a block over the head of the lower column at the step (gate.y + 2, the room to rise in, or to come down into) refuses, said with the block; a block a cell higher does not; the live east lane (tests/fixtures/yard-2026-11-28.json) is still free', async (t) => {
+  const LEAVES = 'oak_leaves[distance=1,persistent=false,waterlogged=false]';
+  const cases: { name: string; put: [number, number, number, string][]; why: RegExp | undefined }[] = [
+    { name: 'grass step 3 out, leaves over 2 out', put: [[3, 62, 0, 'dirt'], [3, 63, 0, 'grass_block[snowy=false]'], [2, 65, 0, LEAVES]],
+      why: /^no step a villager takes from \(3, 64, 0\) to \(2, 63, 0\) in the east gate's lane: oak_leaves at \(2, 65, 0\)$/ },
+    { name: 'grass step 3 out, cobblestone over 2 out', put: [[3, 63, 0, 'grass_block[snowy=false]'], [2, 65, 0, 'cobblestone']],
+      why: /^no step a villager takes from \(3, 64, 0\) to \(2, 63, 0\) in the east gate's lane: cobblestone at \(2, 65, 0\)$/ },
+    { name: 'dirt step 2 out, leaves over 1 out', put: [[2, 63, 0, 'dirt'], [1, 65, 0, LEAVES]],
+      why: /^no step a villager takes from \(2, 64, 0\) to \(1, 63, 0\) in the east gate's lane: oak_leaves at \(1, 65, 0\)$/ },
+    { name: 'dirt step 2 out, leaves over 3 out', put: [[2, 63, 0, 'dirt'], [3, 65, 0, LEAVES]],
+      why: /^no step a villager takes from \(3, 63, 0\) to \(2, 64, 0\) in the east gate's lane: oak_leaves at \(3, 65, 0\)$/ },
+    { name: 'grass step 3 out, leaves a cell higher over 2 out (66): room', put: [[3, 63, 0, 'grass_block[snowy=false]'], [2, 66, 0, LEAVES]], why: undefined },
+    { name: 'no step, leaves over 2 out at 65: a level lane under it', put: [[2, 65, 0, LEAVES]], why: undefined },
+  ];
+  for (const c of cases) {
+    // (the lead walker's own answer on the same ground: what laneWhy says must be it)
+    const g0 = lawn();
+    for (const [x, y, z, b] of c.put) g0.set(x, y, z, b);
+    const col = (x: number) => [63, 64].map(y => stand(g0, x, y, 0, 'lead', { open: [LAWN_GATE.gate] })).find(isStand)!;
+    const walks = [[3, 2], [2, 1]].every(([a, b]) => [[a, b], [b, a]].every(([p, q]) => {
+      const s = step(g0, col(p), q - p, 0, 'lead', { open: [LAWN_GATE.gate] });
+      return isStand(s) && s.x === q && Math.abs(s.f - col(q).f) < 1e-6;
+    }));
+    t.is(walks, c.why === undefined, `${c.name}: the lead walker ${walks ? 'takes' : 'refuses'} it`);
+    for (const how of ['dry', 'dig'] as const) {
+      const g = lawn();
+      for (const [x, y, z, b] of c.put) g.set(x, y, z, b);
+      const why = await laneWhy(laneCtx(LAWN_YARD, new Set()).ctx, g, LAWN_GATE, how);
+      if (c.why) t.regex(why ?? 'free', c.why, `${c.name} (${how})`);
+      else t.is(why, undefined, `${c.name} (${how})`);
+    }
+  }
+  // the live east lane: the air over 2 and 3 out at y 65 (the overhang dug by Nov 28), free both ways
+  const d = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'tests', 'fixtures', 'yard-2026-11-28.json'), 'utf8')) as { yard: { x1: number; z1: number; x2: number; z2: number; y: number }; ground: Parameters<typeof Ground.fromDump>[0] };
+  const east = laneGate(at(-533, 63, 2183), 'east');
+  for (const how of ['dry', 'dig'] as const) t.is(await laneWhy(laneCtx(d.yard, new Set()).ctx, Ground.fromDump(d.ground), east, how), undefined, `the live east lane (${how})`);
+});
 
 // ------------------------------------------------------------------------------------------------ the S1 follow-up (fixes of the fixer's fixes)
 

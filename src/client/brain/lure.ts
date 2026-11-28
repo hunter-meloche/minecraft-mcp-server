@@ -12,8 +12,8 @@ import {
   type Change, type ClockSays, type FetchMemory, type LureClock, type Looked, type Trip, type Ward, type WardSight, type YardGateWay
 } from './fetch.js';
 import {
-  RETRACE_DROP, botStand, corridor, fenceFaults, firstSpot, gateLane, hopSpot, inLock, lockOf, pathFor, reachCells, ringPlanOf, stand, withBlock, yardWay, isStand,
-  type Area, type Circle, type FenceRead, type HopSpot, type JobSite, type Lock, type YardGround
+  RETRACE_DROP, botStand, corridor, fenceFaults, firstSpot, gateLane, hopSpot, inLock, lockOf, pathFor, reachCells, ringPlanOf, stand, step as walkStep, withBlock, yardWay, isStand,
+  type Area, type Circle, type FenceRead, type HopSpot, type JobSite, type Lock, type NoWay, type Stand, type YardGround
 } from './villagerwalk.js';
 import { SIDE_STEP, gateRead, gatesRead, inFence, outByGate, shutGate, strictGates, strictSet, yardGates, yardWhy, type YardGate } from './yardgates.js';
 import { ILLAGER, JOB_SITE, USED_VILLAGERS, peekVillages, pennedIn, siteNow, usedHow, variantOf, villagesOf, type Seen, type VillageSite } from './village.js';
@@ -423,6 +423,12 @@ async function hallWhyNot(ctx: GoalContext, now: number, tod: number): Promise<s
 /** What may stand in a gate's lane (yardgates.ts CLEAR, and the gate itself), and the bot's own strays there (tidy.ts STRAY above the yard's ground). */
 const CLEAR_LANE = /^(air|cave_air|short_grass|tall_grass|fern|large_fern|dead_bush|bush|leaf_litter|dandelion|poppy|\w+_tulip|cornflower|oxeye_daisy|azure_bluet|allium|blue_orchid|lily_of_the_valley|snow)$/;
 const STRAY = /^(dirt|coarse_dirt|cobblestone|cobbled_deepslate|netherrack)$/;
+/**
+ * The land's own ground (site.ts NATURAL, and gravel): what a lane runs up onto more than 1 outside the fence, its floor
+ * there and not in its way, when every block of the column down to the yard's ground is of it. Dirt and coarse dirt are
+ * the bot's scaffold kinds too: they count only on such a column, as the rest do; cobblestone never.
+ */
+const LAND = /^(grass_block|dirt|coarse_dirt|rooted_dirt|podzol|mycelium|mud|sand|red_sand|gravel|clay|stone|deepslate|andesite|diorite|granite|tuff)$/;
 
 /**
  * A gate's lane read 2 high from 3 outside to 6 inside (4.1 part 1c): the bot's own strays dug by the tidy rule
@@ -431,38 +437,70 @@ const STRAY = /^(dirt|coarse_dirt|cobblestone|cobbled_deepslate|netherrack)$/;
  * Outside the fence the ground is not the bot's: as tidy.ts (FENCE_OUTSIDE) only the step against the gate is taken for
  * a stray, and only while nothing of a stray kind stands farther out in the lane (that is a bank of the land's, like
  * the west gate's natural rise 3 out, or someone's); farther out only a block the bot's own record names (own.take
- * with no `adopt`), else the gate is refused (INV-6). A dry trip's (`how` 'dry') digs nothing: a stray is said and
- * planned on as dug, so the dry plan is the real one's. Undefined: free.
+ * with no `adopt`), else the gate is refused (INV-6). Farther out than the step the land's own ground (LAND, standing on
+ * more of it down to the yard's ground) is the lane's floor, not in its way: the floor's walk judges it, a rise of one
+ * a villager climbs and no more, with room over it and over the head of the column it rises from (the lead walker's
+ * own step, out and back: no lane passes that the lead rules refuse). The east gate's lane ran up one onto the grass
+ * 3 out (-530, 63, 2183) once the lead had dug the overhang over it, and every look refused it for that grass (Nov 28).
+ * A dry trip's (`how` 'dry') digs nothing: a stray is said and planned on as dug, so the dry plan is the real one's (but
+ * for the bot's own dirt on the land's, which the real look digs by its record and the dry one counts as the land's).
+ * Undefined: free.
  */
 export async function laneWhy(ctx: GoalContext, g: Ground, gate: YardGate, how: 'dig' | 'dry'): Promise<string | undefined> {
   const yardY = ctx.world.yard?.y ?? gate.gate.y - 1;
   const [ox, oz] = SIDE_STEP[gate.side], outBy = (c: Pos) => (c.x - gate.gate.x) * ox + (c.z - gate.gate.z) * oz;
   const lane = gateLane(gate.gate, gate.side);
   const bank = lane.some(c => outBy(c) >= 2 && c.y > yardY && STRAY.test(idOf(g.state(c.x, c.y, c.z))));
+  const clear = (s: string | null | undefined) => s !== undefined && s !== null && (CLEAR_LANE.test(idOf(s)) || /torch$/.test(idOf(s)));
+  // (the land's own ground more than 1 out: of LAND down to the yard's ground with no air under it, as read now, the
+  // strays dug before it; a block of it over air is no floor of the land's, nor one on the bot's cobblestone)
+  const land = (c: Pos) => {
+    if (outBy(c) < 2 || c.y <= yardY) return false;
+    for (let y = c.y; y >= yardY; y--) if (!LAND.test(idOf(g.state(c.x, y, c.z)))) return false;
+    return true;
+  };
   for (const c of lane) {
     if (same(c, gate.gate)) continue;
     const st = g.state(c.x, c.y, c.z);
     if (st === undefined || st === null) return `the lane not read at ${fmt(c)}`;
     const id = idOf(st);
     if (CLEAR_LANE.test(id) || /torch$/.test(id)) continue;
+    const floor = land(c);
     if (STRAY.test(id) && c.y > yardY) {
       const out = outBy(c), adopt = out <= 0 || (out === 1 && !bank);
       if (how === 'dry') {
-        if (!adopt) return `${id} in the ${gate.side} gate's lane at ${fmt(c)}, ${out} outside the fence: not the bot's to dig`;
-        g.set(c.x, c.y, c.z, 'air');
-        say(ctx, `prep (dry): would dig the ${id} in the ${gate.side} gate's lane at ${fmt(c)} (a stray of the bot's own)`);
-        continue;
-      }
-      if (ctx.own) {
+        if (adopt) {
+          g.set(c.x, c.y, c.z, 'air');
+          say(ctx, `prep (dry): would dig the ${id} in the ${gate.side} gate's lane at ${fmt(c)} (a stray of the bot's own)`);
+          continue;
+        }
+      } else if (ctx.own) {
+        // (the bot's own record first: its dirt on the land is its scaffold all the same, and dug)
         const r = await ctx.own.take(c, id, adopt ? { adopt: true } : {});
         if (r.ok) { g.set(c.x, c.y, c.z, 'air'); say(ctx, `the ${id} in the ${gate.side} gate's lane at ${fmt(c)} dug (a stray of the bot's own)`); continue; }
       }
-      if (!adopt) return `${id} in the ${gate.side} gate's lane at ${fmt(c)}, ${out} outside the fence: not the bot's to dig`;
+      if (!adopt && !floor) return `${id} in the ${gate.side} gate's lane at ${fmt(c)}, ${out} outside the fence: not the bot's to dig`;
     }
-    return `${id} in the ${gate.side} gate's lane at ${fmt(c)}`;
+    if (!floor) return `${id} in the ${gate.side} gate's lane at ${fmt(c)}`;
+    // the land's floor: room over its top, the two cells over it clear (those above the lane read here, the lane's own
+    // by this loop: the bot's stray on it is dug there)
+    if (land({ ...c, y: c.y + 1 })) continue;
+    for (const y of [c.y + 1, c.y + 2]) {
+      if (y <= gate.gate.y + 1) continue;
+      const over = g.state(c.x, y, c.z);
+      if (over === undefined || over === null) return `the lane not read at ${fmt({ ...c, y })}`;
+      if (!clear(over)) return `${idOf(over)} over the land's step at ${fmt(c)} in the ${gate.side} gate's lane: no room over it`;
+    }
   }
-  // the floor along it: no rise or drop over one (a step a villager climbs back)
-  let last: { f: number; at: Pos } | undefined;
+  // the floor along it: no rise or drop over one (a step a villager climbs back), and every step between two
+  // neighbouring stands one the lead walker takes, out and back (villagerwalk.ts step, the gate held open): a rise in
+  // wants the room over the head of the column it rises from, a drop the room over the head of the one it comes down
+  // to (gate.y + 2 at a step of one), which no cell of the lane above asks
+  const wordsOf = (t: NoWay) => {
+    const id = idOf(g.state(t.at.x, t.at.y, t.at.z));
+    return `${id && !CLEAR_LANE.test(id) ? id : t.what ?? t.why} at ${fmt(t.at)}`;
+  };
+  let last: { f: number; at: Pos; s: Stand } | undefined;
   for (let n = 3; n >= -6; n--) {
     const x = gate.gate.x + n * ox, z = gate.gate.z + n * oz;
     let s: ReturnType<typeof stand> | undefined;
@@ -470,9 +508,22 @@ export async function laneWhy(ctx: GoalContext, g: Ground, gate: YardGate, how: 
       const t = stand(g, x, y, z, 'lead', { open: [gate.gate] });
       if (isStand(t)) { s = t; break; }
     }
-    if (!s || !isStand(s)) return `no floor a villager walks at (${x}, ${z}) in the ${gate.side} gate's lane`;
+    if (!s || !isStand(s)) {
+      // (the land risen more than a step there, the west gate's 3 out: said as the rise it is, from the gate's floor)
+      let top = gate.gate.y - 1;
+      while (land({ x, y: top + 1, z })) top++;
+      if (top + 1 - gate.gate.y > RETRACE_DROP + 1e-6) return `a rise of ${top + 1 - gate.gate.y} at (${x}, ${top + 1}, ${z}) in the ${gate.side} gate's lane, ${n} outside the fence: the land's own, not the bot's to dig`;
+      return `no floor a villager walks at (${x}, ${z}) in the ${gate.side} gate's lane`;
+    }
     if (last && Math.abs(s.f - last.f) > RETRACE_DROP + 1e-6) return `a ${s.f > last.f ? 'rise' : 'drop'} of ${Math.round(Math.abs(s.f - last.f) * 10) / 10} at (${x}, ${Math.floor(s.f)}, ${z}) in the ${gate.side} gate's lane`;
-    last = { f: s.f, at: { x, y: s.y, z } };
+    if (last) {
+      for (const [a, b, dx, dz] of [[last.s, s, -ox, -oz], [s, last.s, ox, oz]] as const) {
+        const t = walkStep(g, a, dx, dz, 'lead', { open: [gate.gate] });
+        if (isStand(t) && t.x === b.x && t.z === b.z && Math.abs(t.f - b.f) <= 1e-6) continue;
+        return `no step a villager takes from (${a.x}, ${a.y}, ${a.z}) to (${b.x}, ${b.y}, ${b.z}) in the ${gate.side} gate's lane: ${isStand(t) ? `it comes to (${t.x}, ${t.y}, ${t.z})` : wordsOf(t)}`;
+      }
+    }
+    last = { f: s.f, at: { x, y: s.y, z }, s };
   }
   return undefined;
 }

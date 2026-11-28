@@ -6,7 +6,7 @@ import { Brain, decide } from '../../src/client/brain/brain.js';
 import { ToolFactory } from '../../src/tool-factory.js';
 import { registerBrainTools } from '../../src/client/brain/brain-tools.js';
 import { TRIP_URGENCY, pick, workGoals, type WorkTask } from '../../src/client/brain/work.js';
-import { DAWN_URGENCY, LURE_BUDGET, dryNext, fitsMorning, lureNeed, lureSite, lureState, noteVerdict, prepStayIn, rungClock, tooFarFor, villagersTask } from '../../src/client/brain/villagemove.js';
+import { DAWN_URGENCY, LURE_BUDGET, dryNext, fitsMorning, lookNeedMs, lookPlan, lureNeed, lureSite, lureState, noteVerdict, prepStayIn, rungClock, tooFarFor, villagersTask } from '../../src/client/brain/villagemove.js';
 import {
   FETCH_WAIT, FETCH_WAIT_MAX, JUDGE_V, WAIT_AGAIN, WAIT_MAX, fetchWait, freshFree, lureOn, noteSeen, peekVillages, siteOpen, villagersLine, waitAgain, wholeLook,
   type Seen, type Verdict, type VillageLook, type VillageSite
@@ -262,6 +262,56 @@ test('the lure\'s variants: a whole look first where the floor has no count, non
     t.deepEqual(villagersTask.variants(look(3000), w), []);
     t.regex(villagersTask.none!(look(3000), w).text, trip ? /trip 3 is hop \(the villager care's\)/ : /a villager is on its way/);
   }
+});
+
+/** The west village as the judge last saw it live on Nov 28 (140 x 122: its box with the markers' 16 round it 172 x 154, 132 chunks), wanting a whole look. */
+const liveWest = (): VillageSite => ({ ...freeSite(WEST, { whole: null }), area: { x1: -773, z1: 2204, x2: -634, z2: 2325 } });
+
+test('LIVE Nov 28 20:06Z (the west village looked at from 6900, 75 of its 132 chunks seen, the day spent): a whole look sets out only with the day\'s time for the walk out, every viewpoint its village needs and the walk home; declined and said, nothing written, offered again at the next day\'s start', (t) => {
+  const site = liveWest(), w = world({ fetch: lureRecord(), sites: [site] });
+  const plan = lookPlan(site, HOME);
+  t.is(plan.viewpoints.length, 4, 'four viewpoints round it');
+  // (the variant's own need is the whole look's: the work queue's hour and budget read it)
+  const v = villagersTask.variants(look(6900), w)[0];
+  t.deepEqual(v, { id: 'look:village -693,2262', dist: 164, first: true, needMs: plan.ms });
+  t.true(plan.ms > lookNeedMs(164) + 2 * MINUTE, `${plan.ms} against one viewpoint's ${lookNeedMs(164)}`);
+  const before = structuredClone(w);
+  t.deepEqual(villagersTask.ready(look(6900), w, v.id), {
+    cause: 'late', text: `villagers: a whole look at the village at (-693, 69, 2262) needs ${Math.ceil(plan.ms / 1000)} s (4 viewpoints round it), 190 s in hand: on a morning`
+  });
+  // (the rung does not set out on it: the searches go on meanwhile, the first in its turn; nothing written)
+  t.like(pick(villagersTask, look(6900), w), { variant: 'north' });
+  t.deepEqual(w, before, 'nothing written');
+  // the next day's start: offered, and the rung's first
+  t.is(villagersTask.ready(look(23_600), w, v.id), null);
+  t.like(pick(villagersTask, look(23_600), w), { variant: v.id });
+  // at the limit (the plan and the 15 s the work queue keeps in hand) it sets out; a second later it is the next day's
+  const limit = 11_000 - Math.ceil((plan.ms + 15_000) / 50);
+  t.is(villagersTask.ready(look(limit), w, v.id), null);
+  t.like(villagersTask.ready(look(limit + 20), w, v.id), { cause: 'late' });
+  // a village the walk out's end sees whole (its box 93 x 93 round its bell): no viewpoint, its need as before, set out on at 6900
+  const small: VillageSite = { ...freeSite(WEST, { whole: null }), area: { x1: WEST.x - 30, z1: WEST.z - 30, x2: WEST.x + 30, z2: WEST.z + 30 } };
+  const w2 = world({ fetch: lureRecord(), sites: [small] });
+  t.deepEqual(lookPlan(small, HOME).viewpoints, []);
+  t.like(villagersTask.variants(look(6900), w2)[0], { id: 'look:village -693,2262', needMs: lookNeedMs(Math.hypot(WEST.x - HOME.x, WEST.z - HOME.z)) });
+  t.is(villagersTask.ready(look(6900), w2, 'look:village -693,2262'), null);
+});
+
+test('LIVE Nov 28: a whole look the run\'s own time cannot hold is not begun (said; untried, so the same variant comes first next time): nothing walked', async (t) => {
+  const site = liveWest(), w = world({ fetch: lureRecord(), sites: [site] });
+  const calls: string[] = [], said: string[] = [];
+  const ctx = {
+    s: look(6900), world: w, signal: new AbortController().signal, progress: (l: string) => { said.push(l); }, gain: () => undefined, save: () => undefined,
+    status: async () => ({ inWorld: true, username: 'Bot', screen: null, position: { ...HOME }, timeOfDay: 6900, dimension: 'overworld' }),
+    call: async (m: string) => { calls.push(m); return {}; }, act: async (tool: string) => { calls.push(tool); return { ok: true, text: '' }; }
+  } as unknown as Parameters<WorkTask['run']>[0];
+  const need = Math.ceil(lookPlan(site, HOME).ms / 1000);
+  const r = await villagersTask.run(ctx, 'look:village -693,2262', 190_000, () => T0);
+  const text = `a whole look at the village at (-693, 69, 2262) needs ${need} s (4 viewpoints round it), 190 s in hand: on a morning`;
+  t.deepEqual(r, { gain: 0, text, untried: true });
+  t.deepEqual(said, [`villagers: not looking: ${text}`]);
+  t.deepEqual(calls, ['world.entities'], 'the hall counted, nothing else');
+  t.is(w.villages!.sites[0].judged!.kind, 'free', 'its word as it was');
 });
 
 test('A9: a village past one morning\'s reach is neither brought from nor looked at; the line says it needs the relay, and that no usable village is known (A2)', (t) => {

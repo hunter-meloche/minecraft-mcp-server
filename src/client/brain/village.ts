@@ -339,6 +339,11 @@ export function reachOf(s: VillageSite): Box {
   const r = s.judged && !areaOk(s.area) ? SAME_VILLAGE + AREA_GROW : SAME_VILLAGE;
   return joinAreas(s.area, { x1: s.x - r, z1: s.z - r, x2: s.x + r, z2: s.z + r });
 }
+/**
+ * The ground a look at a site is reckoned on before it sets out (pure): the area its judge last saw, else all the
+ * ground the site covers (reachOf). villagemove.ts lookPlan counts a whole look's viewpoints on it.
+ */
+export const lookArea = (s: VillageSite): Box => (areaOk(s.area) ? { x1: s.area.x1, z1: s.area.z1, x2: s.area.x2, z2: s.area.z2 } : reachOf(s));
 
 /**
  * Which site each one a write folded went into (foldSites in place): the run that holds a site folded away reads its
