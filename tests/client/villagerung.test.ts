@@ -8,7 +8,7 @@ import { registerBrainTools } from '../../src/client/brain/brain-tools.js';
 import { TRIP_URGENCY, pick, workGoals, type WorkTask } from '../../src/client/brain/work.js';
 import { DAWN_URGENCY, LURE_BUDGET, dryNext, fitsMorning, lookNeedMs, lookPlan, lureNeed, lureSite, lureState, noteVerdict, prepStayIn, rungClock, tooFarFor, villagersTask } from '../../src/client/brain/villagemove.js';
 import {
-  FETCH_WAIT, FETCH_WAIT_MAX, JUDGE_V, WAIT_AGAIN, WAIT_MAX, fetchWait, freshFree, lureOn, noteSeen, peekVillages, siteOpen, villagersLine, waitAgain, wholeLook,
+  FETCH_WAIT, FETCH_WAIT_MAX, JUDGE_V, WAIT_AGAIN, WAIT_MAX, fetchWait, freshFree, judgeVillage, lureOn, lureWaitHolds, noteSeen, peekVillages, siteOpen, unseenDays, unseenWait, villagersLine, waitAgain, wholeLook,
   type Seen, type Verdict, type VillageLook, type VillageSite
 } from '../../src/client/brain/village.js';
 import { GAME_DAY, fetchLine, fetchOf, floorOk, need, peekFetch, startNeed, type FetchMemory, type Trip, type Ward } from '../../src/client/brain/fetch.js';
@@ -136,6 +136,8 @@ test('a verdict noted with `method` absent writes nothing the lure reads: no cou
   t.is(site.whole, undefined);
   noteVerdict(w, site, villageLook(12, 12), { kind: 'wait', why: '4 villager(s) seen, 5 or more wanted' }, T0);
   t.is(site.judged!.n, undefined);
+  noteVerdict(w, site, villageLook(7, 12), { kind: 'wait', why: 'not all of it seen yet (7 of 12 chunks)', unseen: true }, T0);
+  t.is(site.judged!.unseen, undefined);
 });
 
 // ------------------------------------------------------------------------------------------------ the villages as the lure reads them
@@ -312,6 +314,199 @@ test('LIVE Nov 28: a whole look the run\'s own time cannot hold is not begun (sa
   t.deepEqual(said, [`villagers: not looking: ${text}`]);
   t.deepEqual(calls, ['world.entities'], 'the hall counted, nothing else');
   t.is(w.villages!.sites[0].judged!.kind, 'free', 'its word as it was');
+});
+
+// ------------------------------------------------------------------------------------------------ a look cut short, a wait for what it could not see
+
+/** Real ms from `at` (time of day `tod` then) to the start of the day `k` mornings on (WORK_AT 23500), as the clock runs with no night slept through. */
+const morning = (at: number, tod: number, k = 1): number => at + ((((23_500 - tod) % 24_000) + 24_000) % 24_000) * 50 + (k - 1) * GAME_DAY;
+/** The live west village's marks: its bell, and four beds at the corners of the area the judge last saw (140 x 122). */
+const WEST_MARKS = [{ ...WEST, name: 'bell' }, ...[[-749, 2228], [-658, 2228], [-749, 2301], [-658, 2301]].map(([x, z]) => ({ x, y: 68, z, name: 'white_bed' }))];
+
+/**
+ * The rung's whole look at the west village (liveWest) on a scripted bridge, run as the brain runs it (work.ts's
+ * wrapper: the gate, the hour, the budget, the marks booked, the walk home), set out at time of day `tod`: no fence gate
+ * on the records (out and home by go-home's own way), the bot walking at `pace` blocks a second (the plan counts 3; the
+ * scans take no time), the scans seeing 75 of the village's 132 chunks from its middle and 12 more from each viewpoint
+ * walked to (never all of it: 123 at the four). The clock runs with the walks, the time of day with it.
+ */
+function westLook(o: { tod: number; pace: number; site?: VillageSite }) {
+  const site = o.site ?? liveWest(), w = world({ fetch: lureRecord(), sites: [site] });
+  delete w.zones!['fence:gate'];
+  const clk = { now: T0 };
+  const tod = () => (o.tod + Math.floor((clk.now - T0) / 50)) % 24_000;
+  let pos: Pos = { ...HOME }, viewpoints = 0;
+  const calls: string[] = [], said: string[] = [];
+  const villagers: Seen[] = [0, 1, 2, 3, 4, 5, 6].map(i => ({ id: 300 + i, name: 'villager', position: { x: WEST.x + 3 + 2 * i, y: 69, z: WEST.z - 4 + i }, profession: i < 3 ? 'none' : 'farmer' }));
+  const walk = (to: { x: number; z: number }, y = 69) => { clk.now += Math.round(Math.hypot(to.x - pos.x, to.z - pos.z) / o.pace * 1000); pos = { x: to.x, y, z: to.z }; };
+  const ctx = {
+    s: look(o.tod), world: w, signal: new AbortController().signal, progress: (l: string) => { said.push(l); }, gain: () => undefined, save: () => undefined,
+    status: async () => ({ inWorld: true, username: 'Bot', screen: null, position: { ...pos }, timeOfDay: tod(), dimension: 'overworld', health: 20, food: 20, spawn: { x: 0, y: 64, z: 0 } }),
+    call: async (m: string, p: Record<string, unknown> = {}) => {
+      calls.push(m);
+      if (m === 'goto') {
+        // (a walk to one of the look's corners: one more viewpoint seen from)
+        if (WEST_MARKS.slice(1).some(b => Math.abs(b.x - Number(p.x)) <= 1 && Math.abs(b.z - Number(p.z)) <= 1)) viewpoints++;
+        walk({ x: Number(p.x), z: Number(p.z) });
+        return { arrived: true };
+      }
+      if (m === 'world.entities') return { entities: villagers.filter(v => Math.hypot(v.position!.x - pos.x, v.position!.z - pos.z) <= Number(p.maxDistance ?? 32)) };
+      if (m === 'foreign.marks') return p.match ? { at: WEST_MARKS.map(b => ({ ...b })) } : { kinds: {}, chunks: 75 + 12 * viewpoints, of: 132 };
+      if (m === 'foreign.banners') return { at: [] };
+      if (m === 'foreign.zones') return { zones: [] };
+      return {};
+    },
+    act: async (tool: string) => {
+      calls.push(tool);
+      if (tool === 'go-home') { walk(HOME, HOME.y); return { ok: true, text: 'Arrived home' }; }
+      return { ok: true, text: '' };
+    }
+  } as unknown as Parameters<WorkTask['run']>[0];
+  const [goal] = workGoals(() => undefined, [villagersTask], () => clk.now);
+  return { w, site, ctx, goal, clk, tod, calls, said, viewpoints: () => viewpoints };
+}
+const LOOK_ID = 'look:village -693,2262', LOOK_KEY = `villagers:${LOOK_ID}`;
+
+// (serial, as the wrappers' runs here: the work queue's run under way is one per process)
+test.serial('LIVE Nov 28 (75 of 132 chunks, the day\'s clock): a look the run\'s time cuts short writes no wait for what it had no time to see; its word stands, no dry mark, said; the next day\'s start offers it again, the gate deciding', async (t) => {
+  // set out at the latest start the gate allows for its 315 s (4399), and walked at half the pace the plan counts
+  // (round a lake, up a hill): two viewpoints seen from, the third not reached in what the run had left
+  const plan = lookPlan(liveWest(), HOME);
+  const limit = 11_000 - Math.ceil((plan.ms + 15_000) / 50);
+  const L = westLook({ tod: limit, pace: 1.5 });
+  const word = structuredClone(L.site.judged);
+  t.like(pick(villagersTask, look(limit), L.w), { variant: LOOK_ID });
+  const text = await L.goal.run(L.ctx);
+  const said = 'the run\'s time ran out looking round the village at (-693, 69, 2262) (99 of 132 chunks seen): no wait for what it had no time to see, its word stays (free); looked at again at the next day\'s start';
+  t.is(text, `[${LOOK_ID}] ${said}; back home`);
+  t.is(L.viewpoints(), 2, 'two viewpoints walked to, the run\'s time out before the third');
+  t.true(L.said.includes(`villagers: ${said}`));
+  const site = L.w.villages!.sites[0];
+  t.deepEqual(site.judged, word, 'its earlier word stands: no wait for what the look had no time to see');
+  t.is(site.whole, undefined);
+  t.is(L.w.work?.dry[LOOK_KEY], undefined, 'no dry mark: one of 20 min, a game day, held it past the next morning');
+  t.is(peekFetch(L.w).why?.look?.text, said, 'what came of it counted for the Fetch: line');
+  // the rest of the day: offered, but the gate has no time for it (the searches go on)
+  const end = L.clk.now, endTod = L.tod();
+  t.like(villagersTask.ready(look(endTod, { now: end }), L.w, LOOK_ID), { cause: 'late' });
+  // the next day's start: offered first, and the gate lets it go
+  const next = look(23_600, { now: morning(end, endTod) + 5000 });
+  t.deepEqual(ids(next, L.w), [LOOK_ID, ...SEARCHES]);
+  t.like(pick(villagersTask, next, L.w), { variant: LOOK_ID });
+  // (it has no word at all: none is written either, and the next day offers it the same)
+  const bare = westLook({ tod: limit, pace: 1.5, site: { ...liveWest(), judged: undefined } });
+  t.regex(await bare.goal.run(bare.ctx), /no wait for what it had no time to see, it has no word yet; looked at again at the next day's start; back home$/);
+  t.is(bare.w.villages!.sites[0].judged, undefined);
+  t.like(pick(villagersTask, look(23_600, { now: morning(bare.clk.now, bare.tod()) + 5000 }), bare.w), { variant: LOOK_ID });
+});
+
+test.serial('a whole-time look that still could not see all of the village (its four viewpoints walked, 123 of 132 chunks) waits to the next day\'s start only, a game day at most, and leaves no dry mark; the look is offered again then', async (t) => {
+  const L = westLook({ tod: 23_600, pace: 3 });
+  const text = await L.goal.run(L.ctx);
+  t.is(L.viewpoints(), 4);
+  t.is(text, `[${LOOK_ID}] looked at the village at (-693, 69, 2262) (123 of 132 chunks seen): not all of it seen yet (123 of 132 chunks); looked at again at the next day's start; back home`);
+  const j = L.w.villages!.sites[0].judged!;
+  t.like(j, { kind: 'wait', why: 'not all of it seen yet (123 of 132 chunks)', n: 1, unseen: true });
+  t.is(L.w.work?.dry[LOOK_KEY], undefined, 'its village\'s own hold is the wait: no dry mark beside it');
+  const at = j.at, tod = L.tod();
+  // the rest of that day: held (no look offered, the searches go on)
+  t.false(siteOpen(L.site, HOME, at + 1000, 'lure', tod + 20));
+  t.deepEqual(ids(look(10_000, { now: morning(at, tod) - (13_500 * 50) }), L.w), SEARCHES);
+  t.deepEqual(ids(look(23_400, { now: morning(at, tod) - 5000 }), L.w), SEARCHES);
+  // the next day's start: open, offered first and set out on
+  const next = look(23_600, { now: morning(at, tod) + 5000 });
+  t.deepEqual(ids(next, L.w), [LOOK_ID, ...SEARCHES]);
+  t.like(pick(villagersTask, next, L.w), { variant: LOOK_ID });
+  // after a night slept through (the clock from bedtime to 0): the morning is the next day's start all the same,
+  // though a game day of real time has not gone by
+  const slept = at + (12_542 - tod) * 50 + 100 * 50;
+  t.true(slept - at < GAME_DAY);
+  t.like(pick(villagersTask, look(100, { now: slept }), L.w), { variant: LOOK_ID });
+  // with no time of day to tell the morning by: a game day of real time, no more
+  t.false(siteOpen(L.site, HOME, at + GAME_DAY - 1, 'lure'));
+  t.true(siteOpen(L.site, HOME, at + GAME_DAY, 'lure'));
+  t.false(lureWaitHolds(j, at + GAME_DAY, 6000), 'a game day at most, whatever the hour');
+});
+
+test('four equal waits for what the looks could not see in a row double from the fourth (2, 4... game days, to a morning), up to WAIT_MAX; another reason starts again at one day', (t) => {
+  const w = world({ fetch: lureRecord(), sites: [liveWest()] });
+  // the looks each at 2000, a morning apart
+  const atDay = (d: number) => T0 + d * GAME_DAY;
+  const wait = (why: string, d: number) => noteVerdict(w, w.villages!.sites[0], villageLook(75, 132), { kind: 'wait', why, unseen: true }, atDay(d))!;
+  let site = wait('not all of it seen yet (75 of 132 chunks)', 0);
+  site = wait('not all of it seen yet (90 of 132 chunks)', 1);
+  site = wait('not all of it seen yet (88 of 132 chunks)', 2);
+  t.like(site.judged, { n: 3, unseen: true });
+  t.is(unseenDays(site.judged!), 1);
+  t.false(siteOpen(site, HOME, morning(atDay(2), 2000) - 5000, 'lure', 23_400));
+  t.true(siteOpen(site, HOME, morning(atDay(2), 2000) + 5000, 'lure', 23_600), 'the third: the next morning still');
+  site = wait('not all of it seen yet (75 of 132 chunks)', 3);
+  t.like(site.judged, { n: 4, unseen: true });
+  t.is(unseenDays(site.judged!), 2);
+  t.false(siteOpen(site, HOME, morning(atDay(3), 2000) + 5000, 'lure', 23_600), 'the fourth: not the next morning');
+  t.false(siteOpen(site, HOME, morning(atDay(3), 2000, 2) - 5000, 'lure', 23_400));
+  t.true(siteOpen(site, HOME, morning(atDay(3), 2000, 2) + 5000, 'lure', 23_600), 'the morning two days on');
+  t.false(siteOpen(site, HOME, atDay(3) + 2 * GAME_DAY - 1, 'lure'));
+  t.true(siteOpen(site, HOME, atDay(3) + 2 * GAME_DAY, 'lure'), 'two game days at most');
+  site = wait('not all of it seen yet (75 of 132 chunks)', 6);
+  t.is(unseenDays(site.judged!), 4);
+  t.false(siteOpen(site, HOME, morning(atDay(6), 2000, 3) + 5000, 'lure', 23_600));
+  t.true(siteOpen(site, HOME, morning(atDay(6), 2000, 4) + 5000, 'lure', 23_600));
+  // capped as the other waits: a week's game days, its morning no later than a week on
+  const long = { at: T0, kind: 'wait' as const, why: 'its bell not seen yet (every village has one at its meeting point)', n: 30, unseen: true as const };
+  t.is(unseenDays(long), WAIT_MAX / GAME_DAY);
+  t.true(lureWaitHolds(long, T0 + WAIT_MAX - 1));
+  t.false(lureWaitHolds(long, T0 + WAIT_MAX));
+  t.true(lureWaitHolds(long, morning(T0, 2000, WAIT_MAX / GAME_DAY) - 5000, 23_400));
+  t.false(lureWaitHolds(long, morning(T0, 2000, WAIT_MAX / GAME_DAY) + 5000, 23_600));
+  // another reason: from one again, one day
+  site = wait('its bell not seen yet (every village has one at its meeting point)', 20);
+  t.like(site.judged, { n: 1, unseen: true });
+  t.true(siteOpen(site, HOME, morning(atDay(20), 2000) + 5000, 'lure', 23_600));
+});
+
+test('under the lure a wait for anything but what the look could not see keeps its 6 h (doubling as before); the judge\'s unseen words, and only those, read as unseen', (t) => {
+  const w = world({ fetch: lureRecord(), sites: [liveWest()] });
+  const at = T0, next = morning(at, 2000) + 5000;
+  for (const why of ['4 villager(s) seen, 5 or more wanted', '2 illager(s) about (a pillager at (-700, 70, 2270)): no move by pillagers', 'the world spawn not read']) {
+    const site = noteVerdict(w, w.villages!.sites[0], villageLook(132, 132), { kind: 'wait', why }, at)!;
+    t.is(site.judged!.unseen, undefined, why);
+    t.false(siteOpen(site, HOME, next, 'lure', 23_600), `${why}: not the next morning`);
+    t.false(siteOpen(site, HOME, at + WAIT_AGAIN - 1, 'lure', 23_600));
+    t.true(siteOpen(site, HOME, at + WAIT_AGAIN, 'lure', 23_600), `${why}: 6 h`);
+  }
+  // beside it, a wait for what the look could not see at the same hour is open at the next morning
+  const unseen = noteVerdict(w, w.villages!.sites[0], villageLook(75, 132), { kind: 'wait', why: 'not all of it seen yet (75 of 132 chunks)', unseen: true }, at)!;
+  t.true(siteOpen(unseen, HOME, next, 'lure', 23_600));
+  // the judge's own words: its two unseen waits read so, its others not
+  const look0: VillageLook = { ...villageLook(132, 132), seen: [0, 1, 2].map(i => ({ id: i, name: 'villager', position: { x: WEST.x + i, y: 69, z: WEST.z } })), spawn: { x: 0, z: 0 } };
+  const words: Verdict[] = [judgeVillage({ ...look0, looked: { chunks: 75, of: 132 } }), judgeVillage({ ...look0, bells: [], beds: [{ ...WEST }] }), judgeVillage(look0), judgeVillage({ ...look0, unread: ['the world spawn'] })];
+  t.deepEqual(words.map(v => v.kind === 'wait' && [v.why, !!v.unseen]), [
+    ['not all of it seen yet (75 of 132 chunks)', true], ['its bell not seen yet (every village has one at its meeting point)', true],
+    ['3 villager(s) seen, 5 or more wanted', false], ['the world spawn not read', false]
+  ]);
+  t.deepEqual(words.map(v => unseenWait({ kind: v.kind, why: v.why })), [true, true, false, false], 'read by their words alone (a word stored before the flag)');
+  t.is(waitAgain({ n: 4 }), 2 * WAIT_AGAIN);
+});
+
+test('LIVE Nov 28: the word brain.json holds (the west village\'s "not all of it seen yet (75 of 132 chunks)" at 20:07Z, no flag; the one of Nov 23 by (-748, 1874)) opens its village at once after the deploy, nothing edited; the look offered again', (t) => {
+  const at = Date.parse('2026-11-28T20:07:36.340Z'), deploy = Date.parse('2026-11-28T22:12:00Z');
+  const west: VillageSite = {
+    x: -693, y: 69, z: 2262, villagers: 5, seenAt: Date.parse('2026-11-28T21:28:48.563Z'), bells: 1, beds: 10, jobs: 3,
+    judged: { at, kind: 'wait', why: 'not all of it seen yet (75 of 132 chunks)', v: 4, n: 1 },
+    noBoat: { at: Date.parse('2026-11-23T20:37:18.932Z'), why: 'no way round: straight on, a wall at (-660, 70, 2228); it got no nearer than 21' }
+  };
+  const south: VillageSite = { x: -748, y: 64, z: 1874, villagers: 3, seenAt: Date.parse('2026-11-28T20:56:38.386Z'), bells: 1, beds: 0, jobs: 4, judged: { at: Date.parse('2026-11-23T20:00:49.340Z'), kind: 'wait', why: 'not all of it seen yet (63 of 70 chunks)', v: 4 } };
+  const w = world({ fetch: lureRecord(), sites: [west, south] });
+  // (the look's dry mark of that run, 20 min: long run out)
+  w.work = { dry: { [LOOK_KEY]: { n: 1, at: at + 301 } }, next: {}, sites: {}, pen: {}, tier: 0 } as unknown as WorldMemory['work'];
+  t.true(unseenWait(west.judged!), 'read by its words');
+  for (const tod of [undefined, 23_600, 3000, 9000]) t.true(siteOpen(west, HOME, deploy, 'lure', tod), String(tod));
+  t.true(siteOpen(south, HOME, deploy, 'lure', 9000));
+  t.like(lureState(w, west, look(23_600, { now: deploy }), HOME), { kind: 'look' });
+  t.like(pick(villagersTask, look(23_600, { now: deploy }), w), { variant: LOOK_ID });
+  // (the boat's rule would have held it to 02:07Z)
+  t.false(siteOpen(west, HOME, deploy, { on: false }));
 });
 
 test('A9: a village past one morning\'s reach is neither brought from nor looked at; the line says it needs the relay, and that no usable village is known (A2)', (t) => {

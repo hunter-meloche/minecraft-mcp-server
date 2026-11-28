@@ -2,8 +2,9 @@ import type { Pos, WorldMemory } from './memory.js';
 import { zoneDistance, type Zone } from './courtesy.js';
 import { clock } from './idlelog.js';
 import { cellOf } from './boatroute.js';
+import { WORK_AT } from './schedule.js';
 // (fetch.ts reads this file only inside its functions, and this one reads it only inside its own: either loads first)
-import { FRESH_FREE } from './fetch.js';
+import { FRESH_FREE, GAME_DAY } from './fetch.js';
 
 /**
  * Villages for the villager move (P5c of the progression plan): where they are (remembered from any walk: a bell, a
@@ -64,7 +65,10 @@ export const PENNED_ROOM = 24;
 export const JOB_NEAR = 2;
 /** A village the boat found no way home from is tried again after this (the rails fallback, planned and off, is for it). */
 export const NO_BOAT_WAIT = 24 * HOUR;
-/** A village too small, or not all seen, is looked at again after this. */
+/**
+ * A village too small, or not all seen, is looked at again after this (the boat's and the rails' rule; under the lure a
+ * wait for what the look could not see holds its village to the next morning only: lureWaitHolds).
+ */
 export const WAIT_AGAIN = 6 * HOUR;
 /** Under the lure a wait for the same reason doubles from the fourth in a row, up to this (a village too small is looked at weekly). */
 export const WAIT_MAX = 7 * 24 * HOUR;
@@ -219,7 +223,8 @@ export interface VillageSite {
   seenAt: number;
   /**
    * the courtesy judge's last word: `free` (villagers may be taken), `theirs` (someone's: left alone, for good), `wait`
-   * (too small, or not all of it seen: looked at again after WAIT_AGAIN)
+   * (too small, or not all of it seen: looked at again after WAIT_AGAIN; under the lure one for what the look could not
+   * see at the next morning: lureWaitHolds)
    */
   judged?: {
     at: number; kind: 'free' | 'theirs' | 'wait'; why: string;
@@ -232,6 +237,8 @@ export interface VillageSite {
     rule?: TheirsRule; v?: number;
     /** under the lure, a wait word's count of equal ones in a row (the same reason, its numbers aside): from the fourth its wait doubles (waitAgain) */
     n?: number;
+    /** under the lure, a wait for what the look could not see (the verdict's `unseen`: not all of it, its bell): held to the next morning (lureWaitHolds) */
+    unseen?: true;
   };
   /** no boat way home found from it (the rails fallback's): why, and when (tried again after NO_BOAT_WAIT) */
   noBoat?: { at: number; why: string };
@@ -642,15 +649,54 @@ export function fetchWait(f: unknown): number {
   return Math.min(FETCH_WAIT_MAX, FETCH_WAIT[kind] * 2 ** Math.min(n - 1, 16));
 }
 
+/** A wait word's doubling by its equal ones in a row (`n`; pure): 1 to the third, then 2, 4, 8... */
+const twice = (j: { n?: unknown }): number => 2 ** Math.min((fin(j.n) && j.n > 3 ? Math.floor(j.n) : 3) - 3, 16);
 /**
  * A wait word's own wait under the lure (pure): WAIT_AGAIN, doubling from the fourth equal word in a row (`judged.n`,
  * the same reason with its numbers aside) up to WAIT_MAX. A village of 4 is looked at every 6 h three times, then at 12,
- * 24, 48, 96 h and weekly: its babies grow up in 20 minutes, its count changes in days.
+ * 24, 48, 96 h and weekly: its babies grow up in 20 minutes, its count changes in days. A wait for what the look could
+ * not see is held by the mornings instead (lureWaitHolds).
  */
-export const waitAgain = (j: { n?: unknown }): number => {
-  const n = fin(j.n) && j.n > 3 ? Math.floor(j.n) : 3;
-  return Math.min(WAIT_MAX, WAIT_AGAIN * 2 ** Math.min(n - 3, 16));
-};
+export const waitAgain = (j: { n?: unknown }): number => Math.min(WAIT_MAX, WAIT_AGAIN * twice(j));
+
+/** The judge's words for a wait on what the look could not see (judgeVillage's `unseen`): not all of it seen, its bell not seen. */
+const UNSEEN_WHY = /^(not all of it seen yet|its bell not seen yet)\b/;
+/**
+ * A wait word for what the look could not see (pure): not all of the village seen yet, or its bell (the verdict's
+ * `unseen`, judgeVillage). Written on the word under the lure (`judged.unseen`); a word written before it is read by
+ * the judge's own words for it (live: the west village's of Nov 28 20:07Z, "not all of it seen yet (75 of 132 chunks)").
+ */
+export const unseenWait = (j: { kind?: unknown; why?: unknown; unseen?: unknown }): boolean =>
+  j.kind === 'wait' && (j.unseen === true || (typeof j.why === 'string' && UNSEEN_WHY.test(j.why)));
+
+/**
+ * The game days a wait for what the look could not see holds its village under the lure (pure): 1, doubling from the
+ * fourth equal word in a row as waitAgain's does (2, 4, 8...), and never more than WAIT_MAX's worth.
+ */
+export const unseenDays = (j: { n?: unknown }): number => Math.min(Math.ceil(WAIT_MAX / GAME_DAY), twice(j));
+
+/**
+ * Whether a wait word holds its village under the lure now (pure). A wait for what the look could not see (unseenWait:
+ * not all of it, its bell) is for nothing the village is, and the next morning's whole look may see it all: it holds
+ * the village to the next day's start (WORK_AT) and a game day (GAME_DAY) at most, and the look is offered again from
+ * then, the rung's gate deciding whether it fits the day (villagemove.ts lookWhy). From the fourth equal word in a row
+ * to the start of the day `unseenDays` on, that many game days at most, up to WAIT_MAX: a village that never shows its
+ * bell does not draw a look every day for good. `tod`: the time of day now, which tells when today began (none: the game
+ * days' time alone, which a night slept through stretches past its morning). Any other wait: waitAgain (6 h, doubling).
+ * Live on Nov 28 the west village's "not all of it seen yet (75 of 132 chunks)" from a look the day's clock cut short
+ * held it 6 h, 18 game days, though the next morning could have seen it whole.
+ */
+export function lureWaitHolds(j: Pick<NonNullable<VillageSite['judged']>, 'at' | 'kind' | 'why' | 'n' | 'unseen'>, now: number, tod?: number): boolean {
+  const age = now - j.at;
+  if (!unseenWait(j)) return age < waitAgain(j);
+  const days = unseenDays(j);
+  if (!(age < Math.min(WAIT_MAX, days * GAME_DAY))) return false;
+  if (!fin(tod)) return true;
+  // (today's start, real ms: the last WORK_AT before now. A night slept through jumps the clock from bedtime to 0, past
+  // WORK_AT: today then began at the jump, some 25 s before 0, and a word of the day before is behind it all the same)
+  const began = now - ((((tod - WORK_AT) % 24_000) + 24_000) % 24_000) * 50;
+  return j.at >= began - (days - 1) * GAME_DAY;
+}
 
 /**
  * A site the rung may go to now: within range, not someone's (but for a word of someone's to be judged again, which is
@@ -658,14 +704,15 @@ export const waitAgain = (j: { n?: unknown }): number => {
  * recent failure of the boat's way is no wait: the move's no-boat branch keeps the rails line (the user, Nov 21), unless
  * the rails fallback failed there too (railsFailed) or a line is under way (one at a time). The village of the line
  * under way is never gone to: the rails rung owns it. Under the lure (`'lure'`, idle-plan V) the boat's and the rails'
- * words are never read (it takes neither way home): a wait word waits as it doubles (waitAgain), and the lure's own last
- * word on the village (`site.fetch`) waits by its kind (fetchWait). Pure.
+ * words are never read (it takes neither way home): a wait word waits as it doubles (waitAgain), one for what the look
+ * could not see to the next morning (lureWaitHolds, by `tod`, the time of day now), and the lure's own last word on the
+ * village (`site.fetch`) waits by its kind (fetchWait). Pure.
  */
-export function siteOpen(site: VillageSite, home: { x: number; z: number }, now: number, rails?: RailsGate | 'lure'): boolean {
+export function siteOpen(site: VillageSite, home: { x: number; z: number }, now: number, rails?: RailsGate | 'lure', tod?: number): boolean {
   if (horiz(site, home) > VILLAGE_RANGE) return false;
   if (rails === 'lure') {
     if (site.judged?.kind === 'theirs') return rejudge(site);
-    if (site.judged?.kind === 'wait' && now - site.judged.at < waitAgain(site.judged)) return false;
+    if (site.judged?.kind === 'wait' && lureWaitHolds(site.judged, now, tod)) return false;
     const w = fetchWait(site.fetch);
     return !(w > 0 && now - site.fetch!.at < w);
   }
@@ -733,6 +780,13 @@ export interface VillageLook {
    * call that did not answer for "none there"
    */
   unread?: string[];
+  /**
+   * the walk round the village was ended by the run's time (lookVillage's `enough`: the day's clock or the run's budget)
+   * with chunks of it unseen and a viewpoint still to walk to: what it did not see, it had no time to (the lure's look
+   * writes no wait for it: villagemove.ts lookRun). Not set where it saw all of it, its viewpoints ran out, or only
+   * those by a pillager outpost were left
+   */
+  cut?: true;
 }
 
 /**

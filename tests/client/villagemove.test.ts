@@ -9,9 +9,10 @@ import type { Zone } from '../../src/client/brain/courtesy.js';
 import { Brain, decide } from '../../src/client/brain/brain.js';
 import { Ground, cellOf, checkLeg, entryOf, footprint, keepOff, planRoute, settle, yardEntry, yardPanel, type Entry } from '../../src/client/brain/boatroute.js';
 import {
-  HALL_WANTS, JUDGE_V, OUTPOST_CLEAR, VILLAGE_MADE, VILLAGE_RANGE, ZONES_NEAR, foldedInto, judgeVillage, knownVillage, noteSeen, noteVillage, outpostMade, peekVillages, pennedIn, rejudge, siteOpen,
+  HALL_WANTS, JUDGE_V, OUTPOST_CLEAR, VILLAGE_MADE, VILLAGE_RANGE, WAIT_AGAIN, ZONES_NEAR, foldedInto, judgeVillage, knownVillage, noteSeen, noteVillage, outpostMade, peekVillages, pennedIn, rejudge, siteOpen,
   villagersLine, villagesOf, type LookZone, type Seen, type VillageLook, type VillageSite
 } from '../../src/client/brain/village.js';
+import { GAME_DAY } from '../../src/client/brain/fetch.js';
 import { BOAT_PACE, DAY_MS, MOVE_BUDGET, VIEWPOINT_MS, closeUpGoal, homeMs, lastRailPlan, lookNeedMs, lookPlan, lookShort, moveNeedMs, searchNeedMs, tooFarFrom, tooFarWord, viewpointsFrom, villagersTask } from '../../src/client/brain/villagemove.js';
 import { railsText } from '../../src/client/brain/railroute.js';
 import { peekLine, railsHomeLine, railsTask, type RailLine } from '../../src/client/brain/railshome.js';
@@ -2761,6 +2762,36 @@ test('D1 fix: a re-look keeps the walk home: no viewpoint walked to that the day
   const out = peekVillages(w3).searched?.west?.out;
   t.true(!!out && r3.text.endsWith(`from ${out} out`), String(out));
   t.false(peekVillages(w3).sites.some(s => s.judged), 'not judged: looked at next run');
+});
+
+test('the boat\'s waits are as they were (method absent): a re-look the run\'s time cuts short writes its "not all of it seen" as before, no flag and no count, and the boat waits WAIT_AGAIN on it, the next morning or not; only the lure would take it back then', async (t) => {
+  const world = hallWorld({ villages: { sites: [], players: [] } });
+  world.zones!['fence:gate']!.push({ x: -565, y: 63, z: 2183 });
+  world.villages!.sites.push({ x: -693, y: 63, z: 2262, villagers: 11, seenAt: T0 - HOUR,
+    judged: { at: T0 - HOUR, kind: 'theirs', why: 'another build 0 from it (x -703..-670, z 2315..2344, hay_block)' }, area: { x1: -776, z1: 2221, x2: -635, z2: 2326 } });
+  // (not all of it seen from its middle, and the run's time out before a viewpoint: the D1 fix's re-look)
+  const land = new Land(world, { houses: [], looked: 1 });
+  westStable(land);
+  const r = await villagersTask.run(land.ctx(), 'village -693,2262', 110_000, () => land.t);
+  t.regex(r.text, /^judged the village at \(-693, 63, 2262\) again .*: not all of it seen yet \(1 of \d+ chunks\)$/);
+  t.like(r, { mark: 'first' });
+  const site = peekVillages(world).sites.find(q => q.judged?.kind === 'wait')!;
+  const j = site.judged!;
+  t.regex(j.why, /^not all of it seen yet \(1 of \d+ chunks\)$/);
+  t.is(j.unseen, undefined, 'no flag the lure reads');
+  t.is(j.n, undefined);
+  // (the stand-in's day stands at 1000: the next day's start is 22500 ticks on)
+  const next = j.at + 22_600 * 50;
+  for (const rails of [undefined, { on: false }, { on: true }]) {
+    t.false(siteOpen(site, HOME, j.at + GAME_DAY, rails), 'a game day on');
+    t.false(siteOpen(site, HOME, next, rails, 23_600), 'the next morning');
+    t.false(siteOpen(site, HOME, j.at + WAIT_AGAIN - 1, rails));
+    t.true(siteOpen(site, HOME, j.at + WAIT_AGAIN, rails));
+  }
+  t.false(villagersTask.variants(snap(KIT(), { now: next, timeOfDay: 23_600 }), world).some(v => v.id === `village ${site.x},${site.z}`), 'the boat\'s move not offered the next morning');
+  t.true(villagersTask.variants(snap(KIT(), { now: j.at + WAIT_AGAIN, timeOfDay: 23_600 }), world).some(v => v.id === `village ${site.x},${site.z}`), 'offered 6 h on');
+  // the same word under the lure: back at the next day's start (its words read as what the look could not see)
+  t.true(siteOpen(site, HOME, next, 'lure', 23_600));
 });
 
 test('no word rests on what the look could not read whole (Nov 20): the stable\'s read failed on the re-look is another build, noted, the village free; an older jar\'s plain banner, noted, free too', async (t) => {

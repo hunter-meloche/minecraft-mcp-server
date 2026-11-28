@@ -14,7 +14,7 @@ import { WORK_AT, daylightLeft } from './schedule.js';
 import { noteHall } from './hallchores.js';
 import {
   AREA_GROW, FETCH_WAIT, HALL_FRESH, HALL_WANTS, ILLAGER, JOB_SITE, JUDGE_V, MARKERS_NEAR, OUTPOST_CLEAR, PLAYER_NOW, VILLAGE_MARK, VILLAGE_RANGE, VILLAGE_REACH, ZONES_NEAR, byJobSite, fetchWait, freshFree, joinAreas,
-  judgeVillage, knownVillage, lookArea, lureOn, movesOn, noteSeen, noteVillage, peekVillages, pennedIn, reachOf, rejudge, siteNow, siteOf, siteOpen, usedHow, variantOf, villageArea, villagesOf, wholeLook,
+  judgeVillage, knownVillage, lookArea, lureOn, movesOn, noteSeen, noteVillage, peekVillages, pennedIn, reachOf, rejudge, siteNow, siteOf, siteOpen, unseenDays, unseenWait, usedHow, variantOf, villageArea, villagesOf, wholeLook,
   type LookZone, type Seen, type Verdict, type VillageLook, type VillageSite
 } from './village.js';
 import { GAME_DAY, IN_BY, fetchOf, floorOk, needMs as lureNeedMs, needParts, noteWhy, peekFetch, startLate, startNeed, wardOut, type FetchMemory, type NeedParts, type Trip as FetchTrip } from './fetch.js';
@@ -289,11 +289,11 @@ export function lureSite(s: Pick<Snapshot, 'now' | 'timeOfDay' | 'position'> & {
   const yw = yardWhy(world);
   if (yw) return { why: `the yard is not whole: ${yw}` };
   const home = s.home ?? s.position, sites = peekVillages(world).sites;
-  const all = sites.filter(q => siteOpen(q, home, s.now, 'lure')).map(q => ({ q, st: lureState(world, q, s, home) })).sort((a, b) => a.st.needS - b.st.needS);
+  const all = sites.filter(q => siteOpen(q, home, s.now, 'lure', s.timeOfDay)).map(q => ({ q, st: lureState(world, q, s, home) })).sort((a, b) => a.st.needS - b.st.needS);
   const go = all.find(x => x.st.kind === 'prep');
   if (go) return { site: go.q, variant: variantOf(go.q), needS: go.st.needS };
   // (none open: the nearest free one that waits, and why; the searches go on meanwhile)
-  const shut = sites.filter(q => q.judged?.kind === 'free' && !siteOpen(q, home, s.now, 'lure')).sort((a, b) => horiz(a, home) - horiz(b, home))[0];
+  const shut = sites.filter(q => q.judged?.kind === 'free' && !siteOpen(q, home, s.now, 'lure', s.timeOfDay)).sort((a, b) => horiz(a, home) - horiz(b, home))[0];
   return { why: all[0]?.st.why ?? (shut ? shutWhy(shut, home, s.now) : 'no village known open to a trip (the searches go on)') };
 }
 /** Why siteOpen keeps a free village shut to the lure, in words (pure): out of range, or its last trip's wait (fetchWait) with the hours left. */
@@ -369,7 +369,7 @@ function lureVariants(s: Snapshot, world: WorldMemory, searches: { id: string; d
     return site ? [{ id: `${BRING}${t.site}`, dist: Math.round(horiz(site, home)), first: true, needMs: lureNeedMs(lureNeed(world, site, home, t).parts) }] : [];
   }
   if ((t && t.state !== 'prep' && t.state !== 'restore') || wardOut(world, s.now)) return [];
-  const looks = peekVillages(world).sites.filter(q => siteOpen(q, home, s.now, 'lure')).map(q => ({ q, st: lureState(world, q, s, home) }))
+  const looks = peekVillages(world).sites.filter(q => siteOpen(q, home, s.now, 'lure', s.timeOfDay)).map(q => ({ q, st: lureState(world, q, s, home) }))
     .filter(x => x.st.kind === 'look').sort((a, b) => a.st.needS - b.st.needS)
     .map(x => ({ id: `${LOOK_AT}${variantOf(x.q)}`, dist: Math.round(horiz(x.q, home)), first: true as const, needMs: lookPlan(x.q, home).ms }));
   return [...looks, ...searches.filter(x => x.first), ...searches.filter(x => !x.first)];
@@ -522,7 +522,10 @@ export const rungClock = (ctx: Pick<GoalContext, 'signal'>, clk: Clock): Clock &
  * (every viewpoint the run's time allows) and today's judge; nothing placed, no villager touched, nothing carried for a
  * trip. Its word is kept (noteVerdict), and with it, from a look that saw all of it, the count the floor keeps
  * (`site.whole`). What came of it for a trip is counted while it stays the same (`fetch.why.look`, the Fetch: line:
- * at 3 it asks the lead), and cleared once the village is ready for one to be prepared.
+ * at 3 it asks the lead), and cleared once the village is ready for one to be prepared. A look the run's time cut short
+ * (VillageLook.cut) writes no wait for what it did not see: its village's last word stands, and the look is offered
+ * again at the next day's start. A wait for what a look could not see holds the village to the next morning
+ * (village.ts lureWaitHolds), and leaves the variant no dry mark of its own.
  */
 async function lookRun(ctx: GoalContext, site: VillageSite, clk: Clock): Promise<WorkResult> {
   const { now, enough } = clk;
@@ -540,19 +543,39 @@ async function lookRun(ctx: GoalContext, site: VillageSite, clk: Clock): Promise
   const left = () => clk.began + clk.budgetMs - now();
   const look = await lookVillage(ctx, { x: site.x, y: site.y, z: site.z }, now(), homeBy(enough, left, home));
   const v = judgeVillage(look);
+  const seen = `${look.looked.chunks} of ${look.looked.of} chunks seen`;
+  // (the walk round it ended by the run's time with chunks unseen: the judge's wait is for what this look had no time
+  // to see, which says nothing of the village. No word written: its last one stands (or none), and the look is offered
+  // again at the next day's start, the gate deciding whether it fits then (lookWhy). Live on Nov 28 the west village's
+  // look, cut by the day's clock as it asked for its first viewpoint, wrote "not all of it seen yet (75 of 132 chunks)"
+  // and held the village 6 h. 'forget' to the wrapper: the variant's dry mark dropped and none written (work.ts runTask), for one
+  // of 20 min, a whole game day, held the look past that morning)
+  if (look.cut && v.kind === 'wait' && v.unseen) {
+    const was = site.judged ? `its word stays (${site.judged.kind})` : 'it has no word yet';
+    const text = `the run's time ran out looking round the village at ${fmt(site)} (${seen}${look.bells.length ? '' : ', its bell not seen'}): no wait for what it had no time to see, ${was}; looked at again at the next day's start`;
+    say(ctx, text);
+    noteWhy(ctx.world, 'look', text.slice(0, 200), now());
+    ctx.save?.();
+    return { gain: 0, text, mark: 'forget' };
+  }
   const kept = noteVerdict(ctx.world, site, look, v, now());
   const word = wordOn(v, kept);
-  const seen = `${look.looked.chunks} of ${look.looked.of} chunks seen`;
   const tod = (await ctx.status().catch(() => undefined))?.timeOfDay ?? ctx.s.timeOfDay;
   const st = kept && word.kind === 'free' ? lureState(ctx.world, kept, { now: now(), timeOfDay: tod }, home) : undefined;
+  // (a wait for what the look could not see: held to the next day's start, from the fourth in a row to the start of the
+  // day 2, 4... game days on (village.ts lureWaitHolds))
+  const holdDays = word.kind === 'wait' && !!kept?.judged && unseenWait(kept.judged) ? unseenDays(kept.judged) : 0;
+  const again = !holdDays ? '' : holdDays > 1 ? `; looked at again ${holdDays} game days on` : '; looked at again at the next day\'s start';
   const text = v.kind === 'none' ? `nothing of the village at ${fmt(site)} seen (${v.why}): looked at again later`
     : `looked at the village at ${fmt(site)} (${seen}): ${word.kind === 'free' ? `free (${word.why})${st ? `; for a trip: ${st.kind === 'prep' ? 'ready to prepare' : st.why}` : ''}`
-      : word.kind === 'theirs' ? `someone's, left alone: ${word.why}` : word.why}`;
+      : word.kind === 'theirs' ? `someone's, left alone: ${word.why}` : `${word.why}${again}`}`;
   say(ctx, text);
   noteWhy(ctx.world, 'look', st?.kind === 'prep' ? undefined : text.slice(0, 200), now());
   ctx.save?.();
-  // (judged: its word stands. Nothing seen there: tried again later, the longer each time)
-  return { gain: 0, text, ...(v.kind === 'none' ? {} : { mark: 'first' as const }) };
+  // (judged: its word stands. Nothing seen there: tried again later, the longer each time. A wait for what it could not
+  // see is its village's own hold, to a morning: no dry mark beside it ('forget' to the wrapper), for one of 20 min, a
+  // whole game day, outlasted the hold and held the look past its morning)
+  return { gain: 0, text, ...(v.kind === 'none' ? {} : { mark: holdDays ? 'forget' as const : 'first' as const }) };
 }
 
 // ------------------------------------------------------------------------------------------------ looks
@@ -735,6 +758,8 @@ export async function lookVillage(ctx: GoalContext, middle: Pos, now: number, en
   let kinds: Record<string, number> = {};
   let ominous: Record<string, number> | undefined;
   let looked = { chunks: 0, of: 1 };
+  // (ended by the run's time with chunks unseen and a viewpoint to walk to: VillageLook.cut)
+  let cut = false;
   const area = () => villageArea({ ...split(marks.at), seen: [...seen.values()] });
   for (let round = 0; round <= VIEWPOINTS; round++) {
     const r = await ctx.call<{ entities?: Seen[] }>('world.entities', { maxDistance: LOOK }).catch(() => undefined);
@@ -752,7 +777,8 @@ export async function lookVillage(ctx: GoalContext, middle: Pos, now: number, en
     // (an empty object is a word too: none of them ominous. None at all: an older jar, which tells no banner apart)
     ominous = k?.ominous;
     looked = { chunks: k?.chunks ?? 0, of: k?.of ?? 1 };
-    if (looked.chunks >= looked.of || round === VIEWPOINTS || enough()) break;
+    if (looked.chunks >= looked.of || round === VIEWPOINTS) break;
+    if (enough()) { cut = true; break; }
     // the scans see 48 round the bot: on to the corner of the box farthest from where it has looked
     const far = viewpointsFrom(lookBox(a), visited);
     // (never to a corner by a pillager outpost: the look goes on from the others, or waits on the chunks unseen)
@@ -762,7 +788,8 @@ export async function lookVillage(ctx: GoalContext, middle: Pos, now: number, en
       if (!danger) { next = x; break; }
       say(ctx, `not looking round the village from (${x.c.x}, ${x.c.z}): ${danger}`);
     }
-    if (!next || enough(next.c)) break;
+    if (!next) break;
+    if (enough(next.c)) { cut = true; break; }
     say(ctx, `looking round the village from (${next.c.x}, ${next.c.z}): ${looked.chunks} of ${looked.of} chunks seen`);
     await ctx.call('goto', { x: next.c.x, y: middle.y, z: next.c.z, xz: true, range: 8, careful: true, timeoutMs: 60_000 }, 75_000).catch(() => undefined);
     visited.push(await here(ctx));
@@ -792,7 +819,7 @@ export async function lookVillage(ctx: GoalContext, middle: Pos, now: number, en
   const near = await zonesRead(ctx, zones, villageArea({ ...parts, seen: [...seen.values()] }));
   return {
     ...parts, seen: [...seen.values()], penned, kinds, ...(ominous ? { ominous } : {}), looked, zones: near, players: peekVillages(ctx.world).players,
-    ...(st.spawn ? { spawn: st.spawn } : {}), ...(unread.length ? { unread } : {})
+    ...(st.spawn ? { spawn: st.spawn } : {}), ...(unread.length ? { unread } : {}), ...(cut ? { cut } : {})
   };
 }
 
@@ -861,12 +888,14 @@ export function noteVerdict(world: WorldMemory, site: VillageSite, look: Village
   const bell = look.bells[0];
   if (bell) { kept.x = bell.x; kept.y = bell.y; kept.z = bell.z; }
   // (today's judge's word, with its version; under the lure a wait counts the equal ones in a row, which double its
-  // wait from the fourth: village.ts waitAgain)
+  // wait from the fourth (village.ts waitAgain), and says when it is for what the look could not see, held to the next
+  // morning only (lureWaitHolds))
   const judged: NonNullable<VillageSite['judged']> = { at: now, kind: v.kind, why: v.why.slice(0, 160), ...(v.kind === 'theirs' ? { rule: v.rule } : {}), v: JUDGE_V };
   const lure = lureOn(world), before = kept.judged;
   if (lure && v.kind === 'wait') {
     const gist = (s: unknown) => String(s).replace(/-?\d+(\.\d+)?/g, '#');
     judged.n = before?.kind === 'wait' && gist(before.why) === gist(judged.why) ? (typeof before.n === 'number' && before.n >= 1 ? before.n : 1) + 1 : 1;
+    if (v.unseen) judged.unseen = true;
   }
   Object.assign(kept, counts, { seenAt: now, judged: was ?? judged });
   // (under the lure, a look that saw all of it free: its count for the floor, no take since. A part look keeps the
