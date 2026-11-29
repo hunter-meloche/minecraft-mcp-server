@@ -377,6 +377,36 @@ export function seesFace(g: Blocks, eyeCell: Pos, block: Pos): boolean {
   return sight(g, eyeCell, block).seen;
 }
 
+/**
+ * Whether an eye at `a` sees a point `b` (an eye too): the game's line of sight (a mob's hasLineOfSight, a clip from
+ * eye to eye against the blocks' collision), taken on the side of "seen": only a block read as a whole full cube stops
+ * it (a slab, a fence, a door, a pane, a plant, water, or a block not read lets it by). lure.ts asks it of a
+ * skeleton's bow: one 10 below in an open pit shoots up at the bot, one in a cave under the land does not (Nov 29).
+ */
+export function inSight(g: Blocks, a: Pos, b: Pos): boolean {
+  const ks = ['x', 'y', 'z'] as const;
+  const c = { x: Math.floor(a.x), y: Math.floor(a.y), z: Math.floor(a.z) }, end = { x: Math.floor(b.x), y: Math.floor(b.y), z: Math.floor(b.z) };
+  const d = { x: b.x - a.x, y: b.y - a.y, z: b.z - a.z }, s = { x: Math.sign(d.x), y: Math.sign(d.y), z: Math.sign(d.z) };
+  // (the cells the segment passes through, in order: along it, 0..1, where it next crosses into a cell on each axis,
+  // and how far apart those crossings are)
+  const next = { x: Infinity, y: Infinity, z: Infinity }, by = { x: Infinity, y: Infinity, z: Infinity };
+  for (const k of ks) {
+    if (!s[k]) continue;
+    by[k] = Math.abs(1 / d[k]);
+    next[k] = s[k] > 0 ? (c[k] + 1 - a[k]) / d[k] : (a[k] - c[k]) / -d[k];
+  }
+  for (let i = 0; i < 1024; i++) {
+    const v = classify(g.state(c.x, c.y, c.z));
+    if (v.k === 'solid' && (v.floor === 'full' || v.floor === 'leaves') && v.bottom < EPS && v.top > 1 - EPS) return false;
+    if (c.x === end.x && c.y === end.y && c.z === end.z) return true;
+    const k = next.x <= next.y && next.x <= next.z ? 'x' : next.y <= next.z ? 'y' : 'z';
+    if (next[k] > 1) return true;
+    c[k] += s[k];
+    next[k] += by[k];
+  }
+  return true;
+}
+
 /** The blocks as read with one more standing at `at`: what the bot would see of a block once it is put there. */
 export function withBlock(g: Blocks, at: Pos, state: string): Blocks {
   const band = g.y0 !== undefined && g.height !== undefined ? { y0: g.y0, height: g.height } : {};
@@ -798,6 +828,11 @@ export interface WalkOpts {
    * that reads whole: yardWay passes it so (`ringGate`); a stand inside the box keeps the 5 clear
    */
   ringed?: Area;
+  /**
+   * The deepest drop a step comes down, in place of the set's own (lead 2, retracing 1 1/16, game 3): a monster after a
+   * target falls farther than a villager strolling (lure.ts asks a hostile's way to the ward so, Nov 29)
+   */
+  drop?: number;
 }
 
 /** Where a body stands: its feet's cell, and its feet's height `f` (the floor's collision top: 70.9375 on a path block at y 70). */
@@ -997,7 +1032,7 @@ class Walker {
     this.game = set === 'game';
     this.rise = this.game ? GAME_RISE : LEAD_RISE;
     // (retracing, a drop no deeper than the lead rules climb back up: a full block down onto a path block is 1 1/16)
-    this.drop = this.game ? GAME_DROP : o.retrace ? RETRACE_DROP : LEAD_DROP;
+    this.drop = o.drop ?? (this.game ? GAME_DROP : o.retrace ? RETRACE_DROP : LEAD_DROP);
     this.open = new Set((o.open ?? []).map(key));
     this.built = new Set((o.yard?.built ?? []).map(key));
   }
@@ -1263,7 +1298,12 @@ export interface PathOpts extends WalkOpts {
 
 /** A way found: its cells (feet) from the first to the last, its length in steps, and the largest drop on it. */
 export interface Path { ok: true; cells: Pos[]; len: number; drop: number }
-export type NoPath = { ok: false } & NoWay;
+/**
+ * No way found: why, as the search came nearest (aStar). `unread`: some step it refused ran onto ground not read,
+ * wherever that was (the refusal said is only the nearest one: a wall with one unread gap round it says "a rise of 9"),
+ * so the answer is no proof of none (lure.ts counts such a monster, and the bot's fight walks to it: Nov 29).
+ */
+export type NoPath = { ok: false; unread?: true } & NoWay;
 
 /** The rival sites of RivalOpts as circles, the exempt ones left out. */
 function rivalCircles(o: RivalOpts): Circle[] {
@@ -1356,6 +1396,13 @@ function aStar(w: Walker, start: Stand, goal: Goal, keep: (s: Stand) => NoWay | 
   const index = new Map<string, number>();
   const heap = new Heap();
   const kOf = (s: Stand) => `${s.x},${s.y},${s.z}`;
+  // (whether any step refused ran onto ground not read: NoPath's `unread`)
+  let unread = false;
+  const stepOf = (s: Stand, dx: number, dz: number) => {
+    const t = w.step(s, dx, dz);
+    if (!isStand(t) && t.why === 'unread') unread = true;
+    return t;
+  };
   nodes.push({ s: start, g: 0, steps: 0, parent: -1, closed: false });
   index.set(kOf(start), 0);
   heap.push(goal.h(start.x, start.z), 0);
@@ -1370,7 +1417,7 @@ function aStar(w: Walker, start: Stand, goal: Goal, keep: (s: Stand) => NoWay | 
     if (h0 < bestH - EPS) { best = i; bestH = h0; }
     if (lim && n.steps >= lim.path) { cut = true; continue; }
     for (const [dx, dz] of DIRS) {
-      const t = w.step(n.s, dx, dz);
+      const t = stepOf(n.s, dx, dz);
       if (!isStand(t) || keep(t)) continue;
       const k = kOf(t), g = n.g + (dx && dz ? Math.SQRT2 : 1) + (w.game && w.v.cls(t.x, t.y, t.z).k === 'water' ? WATER_COST : 0);
       const j = index.get(k);
@@ -1383,16 +1430,17 @@ function aStar(w: Walker, start: Stand, goal: Goal, keep: (s: Stand) => NoWay | 
   const b = nodes[best].s;
   let why: NoWay | undefined, whyH = Infinity;
   for (const [dx, dz] of DIRS) {
-    const t = w.step(b, dx, dz), no = isStand(t) ? keep(t) : t;
+    const t = stepOf(b, dx, dz), no = isStand(t) ? keep(t) : t;
     if (!no) continue;
     const h = goal.h(b.x + dx, b.z + dz);
     if (h < whyH - EPS) { why = no; whyH = h; }
   }
+  const un = unread ? { unread: true as const } : {};
   if (why && whyH < bestH - EPS) {
     if (why.why === 'water') why = { ...why, size: wide(w, b, why.at) };
-    return { ok: false, ...why };
+    return { ok: false, ...why, ...un };
   }
-  return { ok: false, why: 'far', at: posOf(b), what: cut && lim ? `no way within ${lim.path} cells and ${lim.nodes} nodes` : 'no way' };
+  return { ok: false, why: 'far', at: posOf(b), what: cut && lim ? `no way within ${lim.path} cells and ${lim.nodes} nodes` : 'no way', ...un };
 }
 
 /** How many columns of water lie on from a bank, the way from `b` to the first of them (to 64). */
@@ -1472,7 +1520,7 @@ export function pathFor(g: Blocks, from: Pos, to: Pos | readonly Pos[] | ((c: Po
 
 function pathIn(w: Walker, game: Walker, from: Pos, to: Pos | readonly Pos[] | ((c: Pos) => boolean), o: PathOpts & RivalOpts): Path | NoPath {
   const start = resolve(w, from, game);
-  if (!isStand(start)) return { ok: false, ...start };
+  if (!isStand(start)) return { ok: false, ...start, ...(start.why === 'unread' ? { unread: true as const } : {}) };
   const limits = o.limits === undefined ? DEFAULT_LIMITS[w.set] : o.limits;
   return aStar(w, start, goalOf(w, to, game), keeperOf(o), limits);
 }

@@ -1013,6 +1013,333 @@ test('D16 a creeper comes for the bot: led off 10 or more from the ward, the lur
   invariants(t, p);
 });
 
+/**
+ * Nov 29 03:08Z, the first real trip (35 s in hand at the walk out, its first lure taken at once): led off twice for a
+ * creeper 16 below in a cave and held three times to fight a zombie 60 below, the bot on the surface at 70-74, then
+ * released 230 s from the gate with 67 s in hand. A monster counts for the trip only when it can come to the ward or the
+ * bot (lure.ts `comes`): the pasture's ward at work on the lawn west of the yard, 92 cells from the north gate, not
+ * committed; at 4650 it has 40 s to spare against 1.3 x the time left, less than one fight's 20 s and one lead-off's 25.
+ */
+function nov29(tod = 4_650, o: YardOpts = {}) {
+  const p = homestead({ tod, candidates: 0, at: at(-638, 63, 2116), ...o });
+  const { v } = led(p, { at: at(-640, 63, 2118), lure: at(-640, 63, 2119), state: 'hop', toGate: 92 });
+  // (the live fight: the attack's own walk never got to it, 20 s each)
+  p.on.act['attack-entity'] = () => { p.advance(400); return { ok: false, text: 'Timed out after 20 s' }; };
+  return { p, v };
+}
+/** A pocket of the rock 2 high (the lawn's dirt round it, no way out): a cave a monster stands in. */
+const pocket = (p: Pasture, c: Pos) => { p.set(c, 'air'); p.set(at(c.x, c.y + 1, c.z), 'air'); };
+
+test('Nov 29 the live case: a creeper 16 below the bot and a zombie 60 below the ward (in the rock under the way, as the trip goes on) are not minded, said once each: no lead-off, no fight, the hops go on and the clock is not spent on them', async (t) => {
+  const { p, v } = nov29();
+  const creeper = p.animal('creeper', at(-635, 47, 2116)), zombie = p.animal('zombie', at(-638, 3, 2118));
+  const under = () => {
+    creeper.position = { x: Math.floor(p.bot.at.x) + 3.5, y: 47, z: Math.floor(p.bot.at.z) + 0.5 };
+    zombie.position = { x: Math.floor(v.position.x) + 2.5, y: 3, z: Math.floor(v.position.z) + 0.5 };
+    p.at(p.tick + 10, under);
+  };
+  under();
+  const r = await leadOn(p.ctx, p.clock);
+  const said = saidOf(p);
+  t.log(said.filter(x => /creeper|zombie|released|hop \d/.test(x)).join('\n'));
+  t.false(said.some(x => /led off|held, fought/.test(x)), 'no lead-off, no fight');
+  t.false(p.log.some(e => e.name === 'attack-entity'), 'no attack');
+  t.is(said.filter(x => /^a creeper at \(-?\d+, 47, \d+\), 16 below: no way up, not minded$/.test(x)).length, 1, 'the creeper said once');
+  t.is(said.filter(x => /^a zombie at \(-?\d+, 3, \d+\), 60 below: no way up, not minded$/.test(x)).length, 1, 'the zombie said once');
+  t.false(said.some(x => /^released/.test(x)), 'never released for the clock');
+  t.true(hopsSaid(p).length >= 3, 'the hops went on');
+  t.true(r.end === 'hall' || r.end === 'lock', r.text);
+  invariants(t, p);
+});
+
+test('Nov 29 what can come still counts: a zombie on the surface 6 off the ward is held and fought; a creeper 4 below in a pit beside the ward (no way out of it, 4.5 off in 3D) and a skeleton 6 off the bot with sight of it are each led off for', async (t) => {
+  // the zombie, fought (it dies of it)
+  const a = nov29(3_000);
+  const z = a.p.animal('zombie', at(-646, 63, 2118));
+  a.p.on.act['attack-entity'] = () => { a.p.animals = a.p.animals.filter(x => x !== z); return { ok: true, text: 'killed zombie' }; };
+  const ra = await leadOn(a.p.ctx, a.p.clock);
+  t.true(saidOf(a.p).some(x => /^a zombie at \(-646, 63, 2118\) by the ward: held, fought$/.test(x)), saidOf(a.p).join('\n'));
+  t.true(a.p.log.some(e => e.name === 'attack-entity'), 'fought');
+  t.true(ra.end === 'hall' || ra.end === 'lock', ra.text);
+  invariants(t, a.p);
+  // the creeper in a pit 2 off the ward, its feet 4 below the ward's, gone 20 s on; the skeleton on the lawn
+  for (const [name, c, dig] of [['creeper', at(-642, 59, 2118), true], ['skeleton', at(-632, 63, 2116), false]] as const) {
+    const b = nov29(3_000);
+    if (dig) for (let y = c.y; y <= 62; y++) b.p.set(at(c.x, y, c.z), 'air');
+    const m = b.p.animal(name, c);
+    b.p.at(b.p.tick + 400, () => { b.p.animals = b.p.animals.filter(x => x !== m); });
+    const rb = await leadOn(b.p.ctx, b.p.clock);
+    const said = saidOf(b.p);
+    t.true(said.some(x => new RegExp(`^a ${name} at \\(${c.x}, ${c.y}, ${c.z}\\) after the bot: led off`).test(x)), `${name}: ${said.filter(x => x.includes(name)).join('; ')}`);
+    t.false(said.some(x => /not minded/.test(x)), name);
+    t.true(rb.end === 'hall' || rb.end === 'lock', rb.text);
+    invariants(t, b.p);
+  }
+});
+
+test('Nov 29 what has no way to come is not minded: a zombie 4 below in a cave 10 off the ward and a creeper 5 below in another 10 off the bot (11 off in 3D), each shut in the rock: no fight, no lead-off, the hops go on', async (t) => {
+  const { p } = nov29(3_000);
+  const zc = at(-650, 59, 2118), cc = at(-628, 58, 2116);
+  pocket(p, zc);
+  pocket(p, cc);
+  p.animal('zombie', zc);
+  p.animal('creeper', cc);
+  const r = await leadOn(p.ctx, p.clock);
+  const said = saidOf(p);
+  t.log(said.filter(x => /creeper|zombie/.test(x)).join('\n'));
+  t.false(said.some(x => /led off|fought/.test(x)), 'no lead-off, no fight');
+  t.false(p.log.some(e => e.name === 'attack-entity'), 'no attack');
+  t.true(said.some(x => /^a zombie at \(-650, 59, 2118\), no way on foot in 32 steps \(a rise of .*\), not minded$/.test(x)), 'the zombie: no way');
+  t.true(said.some(x => /^a creeper at \(-628, 58, 2116\), no way on foot in 32 steps \(a rise of .*\), not minded$/.test(x)), 'the creeper: no way');
+  t.true(r.end === 'hall' || r.end === 'lock', r.text);
+  invariants(t, p);
+});
+
+test('Nov 29 never a fight the bot cannot walk to: a zombie on a pillar 4 high 9 off the ward comes down to it (a chasing monster drops to 16), the bot has no way up: held 20 s, not fought, then led on', async (t) => {
+  const { p } = nov29(3_000);
+  for (let y = 63; y <= 66; y++) p.set(at(-649, y, 2118), 'dirt');
+  p.animal('zombie', at(-649, 67, 2118));
+  const ctx = p.ctx, progress = ctx.progress;
+  let heldAt: number | undefined;
+  ctx.progress = (x: string) => { if (/held, not fought/.test(x)) heldAt ??= p.tick; progress(x); };
+  const r = await leadOn(ctx, p.clock);
+  const said = saidOf(p);
+  t.log(said.filter(x => /zombie/.test(x)).join('\n'));
+  t.true(said.some(x => /^a zombie at \(-649, 67, 2118\) by the ward: no way on foot to it: held, not fought$/.test(x)), 'held, not fought');
+  const next = p.log.find(e => e.name === 'place' && heldAt !== undefined && e.t > heldAt);
+  t.true(!!next && next.t - heldAt! >= 19 * 20, `the next lure ${next ? (next.t - heldAt!) / 20 : '-'} s after the hold began`);
+  t.false(p.log.some(e => e.name === 'attack-entity'), 'no attack');
+  t.false(said.some(x => /not minded/.test(x)), 'it counted');
+  t.true(r.end === 'hall' || r.end === 'lock', r.text);
+  invariants(t, p);
+});
+
+test('Nov 29 at the village: a zombie 60 below a candidate is not fought first (C3), the first lure goes down and is taken', async (t) => {
+  const p = homestead({ candidates: 1 });
+  await prepared(t, p);
+  const cand = p.villagers.find(v => v.mind === 'game')!;
+  let z: ReturnType<Pasture['animal']> | undefined;
+  p.on.call['foreign.marks'] = (params) => { if (params.match === '.*') z ??= p.animal('zombie', at(Math.floor(cand.position.x) + 3, 3, Math.floor(cand.position.z))); return { at: [] }; };
+  const r = await trip(p);
+  t.truthy(z);
+  t.false(saidOf(p).some(x => /fought/.test(x)), saidOf(p).filter(x => /zombie/.test(x)).join('; '));
+  t.false(p.log.some(e => e.name === 'attack-entity'), 'no attack');
+  t.true(saidOf(p).some(x => /^a zombie at .*, 60 below: no way up, not minded$/.test(x)));
+  t.is(r.gain, 1, r.text);
+  invariants(t, p);
+});
+
+test('Nov 29 at the gate (4.6 G step 4): a witch 5 below in a cave by the north gate, shut in the rock, does not shut G on the ward', async (t) => {
+  // as S1 follow-up #15's spider, 3 out of G (7 off its middle in 3D) as it opens, but under the lawn
+  const q = homestead({ tod: 3_000, candidates: 0, at: at(-551, 63, 2113) });
+  const G = YARD_GATES.north, wc = at(-551, 58, 2116);
+  pocket(q, wc);
+  led(q, { at: at(-547.5, 63, 2114.5), lure: at(-548, 63, 2114), state: 'hop', committed: 'far', toGate: 2 });
+  fetchOf(q.world).trip!.state = 'gate';
+  q.saved = JSON.stringify(q.world);
+  let witch: ReturnType<typeof q.animal> | undefined;
+  q.on.call.place = (c: Record<string, unknown>) => {
+    if (!witch && Number(c.z) > G.z) { witch = q.animal('witch', wc); q.at(q.tick + 80, () => { q.animals = q.animals.filter(a => a !== witch); }); }
+    return undefined;
+  };
+  const rq = await leadOn(q.ctx, q.clock);
+  const said = saidOf(q);
+  t.truthy(witch);
+  t.false(said.some(x => /by the north gate: shut/.test(x)), said.filter(x => /witch|gate/.test(x)).join('; '));
+  t.true(said.some(x => /^a witch at \(-551, 58, 2116\), no way on foot in 32 steps .*, not minded$/.test(x)), said.filter(x => /witch/.test(x)).join('; '));
+  t.true(rq.end === 'hall' || rq.end === 'lock', rq.text);
+  invariants(t, q);
+});
+
+test('Nov 29 the ward gone from the look with a zombie 6 below it in the rock (within 8 of it, no way up): no death of it, it is looked for (2.1)', async (t) => {
+  const { p, v } = nov29(3_000);
+  // as the next lure goes down a zombie comes along in the rock 6 under it, and 2 s on the look loses the ward (taken
+  // by something nobody saw); the zombie under it to the last
+  let z: ReturnType<typeof p.animal> | undefined, gone = false;
+  const under = () => { if (!gone) { z!.position = { x: Math.floor(v.position.x) + 0.5, y: Math.floor(v.position.y) - 6, z: Math.floor(v.position.z) + 0.5 }; p.at(p.tick + 5, under); } };
+  p.on.call.place = () => {
+    if (z) return undefined;
+    z = p.animal('zombie', at(Math.floor(v.position.x), Math.floor(v.position.y) - 6, Math.floor(v.position.z)));
+    under();
+    p.at(p.tick + 40, () => { gone = true; v.dim = 'nether'; });
+    return undefined;
+  };
+  const r = await leadOn(p.ctx, p.clock);
+  const said = saidOf(p);
+  t.log(said.filter(x => /zombie|gone|lost|astray|not found/.test(x)).join('\n'));
+  t.false(/dead, not searched for/.test(r.text), r.text);
+  t.true(said.some(x => /^lost the ward from sight at .*: the lure stays; looking round$/.test(x)), 'looked for');
+  t.true(said.some(x => /^a zombie at .*, 6 below: no way up, not minded$/.test(x)));
+  t.not(peekFetch(p.world).wards[0]?.where, 'dead');
+});
+
+test('Nov 29 the watch minds only what can come: a ward standing still by a zombie 6 under it in the rock is still (UNWEDGE), no miss waited out for it', async (t) => {
+  // (still: a ward caught where it stands, as S1 review #2's; the zombie under it all along)
+  const a = nov29(3_000);
+  a.p.snag([at(-640, 63, 2118), at(-640, 64, 2118)]);
+  a.p.animal('zombie', at(-640, 57, 2118));
+  const ra = await leadOn(a.p.ctx, a.p.clock);
+  const said = saidOf(a.p);
+  t.log(said.filter(x => /zombie|wedged|miss|still/.test(x)).join('\n'));
+  t.true(said.some(x => /^wedged at \(-640, 63, 2118\)/.test(x)), 'still: UNWEDGE');
+  t.false(said.some(x => /^miss \d/.test(x)), 'no miss waited out');
+  t.true(said.some(x => /^a zombie at \(-640, 57, 2118\), 6 below: no way up, not minded$/.test(x)));
+  t.truthy(ra.end, ra.text);
+});
+
+test('Nov 29 the ward hurt twice, a zombie 6 under it in the rock at each hit: no cause seen (it has no way up), halt', async (t) => {
+  // (a zombie under it at each hit, and gone again)
+  const b = nov29(3_000);
+  for (const tick of [b.p.tick + 300, b.p.tick + 500]) {
+    let z: ReturnType<typeof b.p.animal> | undefined;
+    b.p.at(tick - 5, () => { z = b.p.animal('zombie', at(Math.floor(b.v.position.x), Math.floor(b.v.position.y) - 6, Math.floor(b.v.position.z))); });
+    b.p.at(tick, () => b.p.hurt(b.v, 2));
+    b.p.at(tick + 30, () => { b.p.animals = b.p.animals.filter(x => x !== z); });
+  }
+  const rb = await leadOn(b.p.ctx, b.p.clock);
+  t.log(saidOf(b.p).filter(x => /health|zombie/.test(x)).join('\n'));
+  t.false(saidOf(b.p).some(x => /a zombie by it/.test(x)), 'not its cause');
+  t.regex(peekFetch(b.p.world).halt?.why ?? '', /hurt twice/);
+  t.truthy(rb.end, rb.text);
+});
+
+/**
+ * The lawn's ground (the pasture's default: grass at y 62, dirt under it) with columns not read: null there, as a chunk
+ * the client has not loaded, or a column the trip's reads have not come to.
+ */
+const unreadAt = (...cols: { x: number; z: number }[]) => (c: Pos): string | null =>
+  cols.some(q => q.x === Math.floor(c.x) && q.z === Math.floor(c.z)) ? null : c.y < 62 ? 'dirt' : c.y === 62 ? 'grass_block[snowy=false]' : 'air';
+/** The said lines of a kind of monster, for a failed assertion. */
+const saidOn = (p: Pasture, what: RegExp) => saidOf(p).filter(x => what.test(x)).join('; ');
+
+test('Nov 29 review: a monster whose own cell is not on the trip\'s ground counts (no proof it cannot come): a zombie on the lawn 6 out of the north gate as it opens, 4 from the ward, shuts G (4.6 G step 4)', async (t) => {
+  // as S1 follow-up #15's spider: its cell (-551, 63, 2113) is not read on the trip's ground by then
+  const p = homestead({ tod: 3_000, candidates: 0, at: at(-551, 63, 2113) });
+  const G = YARD_GATES.north;
+  led(p, { at: at(-547.5, 63, 2114.5), lure: at(-548, 63, 2114), state: 'hop', committed: 'far', toGate: 2 });
+  fetchOf(p.world).trip!.state = 'gate';
+  p.saved = JSON.stringify(p.world);
+  let zombie: ReturnType<typeof p.animal> | undefined;
+  p.on.call.place = (q: Record<string, unknown>) => {
+    if (!zombie && Number(q.z) > G.z) { zombie = p.animal('zombie', at(-551, 63, 2113)); p.at(p.tick + 80, () => { p.animals = p.animals.filter(a => a !== zombie); }); }
+    return undefined;
+  };
+  const r = await leadOn(p.ctx, p.clock);
+  const said = saidOf(p);
+  t.truthy(zombie);
+  t.true(said.some(x => /^a zombie at \(-551, 63, 2113\) by the north gate: shut 3 s \(1 of 5\)$/.test(x)), saidOn(p, /zombie|gate/));
+  t.false(said.some(x => /not minded/.test(x)), saidOn(p, /not minded/));
+  t.true(r.end === 'hall' || r.end === 'lock', r.text);
+  invariants(t, p);
+});
+
+test('Nov 29 review: a skeleton at the bottom of an open pit 10 below and 4 across, in sight of the bot by the ward, is led off for (its bow reaches 15); the same pit roofed over (a cave: it sees nobody) is not minded', async (t) => {
+  // the pit x -637..-634, z 2115..2117, from y 53 up through the lawn's grass at 62; the bot stands on its west edge
+  // at (-638, 63, 2116), the ward 2 farther west; the skeleton's eye 1.74 up sees the bot's 1.62 up across it
+  for (const roofed of [false, true]) {
+    const { p } = nov29(3_000);
+    for (let x = -637; x <= -634; x++) for (let z = 2115; z <= 2117; z++) for (let y = 53; y <= 62; y++) p.set(at(x, y, z), 'air');
+    if (roofed) for (let x = -637; x <= -634; x++) for (let z = 2115; z <= 2117; z++) { p.set(at(x, 62, z), 'grass_block[snowy=false]'); p.set(at(x, 61, z), 'dirt'); }
+    const s = p.animal('skeleton', at(-634, 53, 2116));
+    p.at(p.tick + 400, () => { p.animals = p.animals.filter(x => x !== s); });
+    const r = await leadOn(p.ctx, p.clock);
+    const said = saidOf(p);
+    t.log(roofed ? 'roofed' : 'open', saidOn(p, /skeleton/));
+    if (!roofed) {
+      t.true(said.some(x => /^a skeleton at \(-634, 53, 2116\) after the bot: led off/.test(x)), `open: ${saidOn(p, /skeleton/)}`);
+      t.false(said.some(x => /not minded/.test(x)), 'open: minded');
+    } else {
+      t.false(said.some(x => /led off/.test(x)), `roofed: ${saidOn(p, /skeleton/)}`);
+      t.true(said.some(x => /^a skeleton at \(-634, 53, 2116\), 10 below: no way up, not minded$/.test(x)), `roofed: ${saidOn(p, /skeleton/)}`);
+    }
+    t.true(r.end === 'hall' || r.end === 'lock', r.text);
+    invariants(t, p);
+  }
+});
+
+test('Nov 29 review: a zombie penned by walls 3 high 8 off the ward, one column of the pen not read, counts (its way may run through the gap: the walk\'s refusal said is the wall nearest the ward); the bot\'s walk to it meets the gap too: held, fought', async (t) => {
+  // the pen round (-648, 63, 2118): its eight cells walled from 63 to 65, its west cell's column (-649, 2118) not read
+  const { p } = nov29(3_000, { base: unreadAt({ x: -649, z: 2118 }) });
+  for (let x = -649; x <= -647; x++) for (let z = 2117; z <= 2119; z++) if (!(x === -648 && z === 2118) && !(x === -649 && z === 2118)) for (let y = 63; y <= 65; y++) p.set(at(x, y, z), 'dirt');
+  const z = p.animal('zombie', at(-648, 63, 2118));
+  p.on.act['attack-entity'] = () => { p.animals = p.animals.filter(x => x !== z); return { ok: true, text: 'killed zombie' }; };
+  const r = await leadOn(p.ctx, p.clock);
+  const said = saidOf(p);
+  t.log(saidOn(p, /zombie/));
+  t.false(said.some(x => /not minded/.test(x)), saidOn(p, /zombie/));
+  t.true(said.some(x => /^a zombie at \(-648, 63, 2118\) by the ward: held, fought$/.test(x)), saidOn(p, /zombie/));
+  t.true(p.log.some(e => e.name === 'attack-entity'), 'fought');
+  t.true(r.end === 'hall' || r.end === 'lock', r.text);
+  invariants(t, p);
+});
+
+test('Nov 29 review: a zombie on the lawn 6 off the ward in a column not read is fought (the bot\'s walk to it meets ground not read: no proof of none, the fight\'s own walk tries), never "held, not fought"', async (t) => {
+  const { p } = nov29(3_000, { base: unreadAt({ x: -646, z: 2118 }) });
+  const z = p.animal('zombie', at(-646, 63, 2118));
+  p.on.act['attack-entity'] = () => { p.animals = p.animals.filter(x => x !== z); return { ok: true, text: 'killed zombie' }; };
+  const r = await leadOn(p.ctx, p.clock);
+  const said = saidOf(p);
+  t.log(saidOn(p, /zombie/));
+  t.true(said.some(x => /^a zombie at \(-646, 63, 2118\) by the ward: held, fought$/.test(x)), saidOn(p, /zombie/));
+  t.false(said.some(x => /held, not fought|not minded/.test(x)), saidOn(p, /zombie/));
+  t.true(p.log.some(e => e.name === 'attack-entity'), 'fought');
+  t.true(r.end === 'hall' || r.end === 'lock', r.text);
+  invariants(t, p);
+});
+
+test('Nov 29 review: a zombie by the candidates on a pillar the bot cannot climb, not fought first (C3), is still held for 20 s by the guards once the lead is on: the first lure\'s mark is its own, not the guards\' clock', async (t) => {
+  // (the pillar put up after the village's ground was read, as the Nov 29 village test's zombie comes: the trip's
+  // ground has the lawn's air under it, where the walk finds it no stand: it counts, and the bot has no way up to it)
+  const p = homestead({ candidates: 1 });
+  await prepared(t, p);
+  const cand = p.villagers.find(v => v.mind === 'game')!;
+  let z: ReturnType<Pasture['animal']> | undefined;
+  p.on.call['foreign.marks'] = (params) => {
+    if (params.match === '.*' && !z) {
+      // (10 west of it: within the first lure's 12, beyond a villager's panic at 8, off the way home east)
+      const c = at(Math.floor(cand.position.x) - 10, 63, Math.floor(cand.position.z));
+      for (let y = 63; y <= 66; y++) p.set(at(c.x, y, c.z), 'dirt');
+      z = p.animal('zombie', at(c.x, 67, c.z));
+    }
+    return { at: [] };
+  };
+  const ctx = p.ctx, progress = ctx.progress;
+  let heldAt: number | undefined;
+  ctx.progress = (x: string) => { if (/by the ward: no way on foot to it: held, not fought/.test(x)) heldAt ??= p.tick; progress(x); };
+  const r = await fetchRun(ctx, p.world.villages!.sites[0], p.clock);
+  const said = saidOf(p);
+  t.log(saidOn(p, /zombie|took it|hop 1:/));
+  t.truthy(z);
+  t.true(said.some(x => /^a zombie at .* by the candidates: no way on foot to it, not fought$/.test(x)), saidOn(p, /zombie/));
+  t.true(said.some(x => /^a zombie at .* by the ward: no way on foot to it: held, not fought$/.test(x)), saidOn(p, /zombie/));
+  const next = p.log.find(e => e.name === 'place' && heldAt !== undefined && e.t > heldAt);
+  t.true(!!next && next.t - heldAt! >= 19 * 20, `the next lure ${next ? (next.t - heldAt!) / 20 : '-'} s after the hold began`);
+  t.false(p.log.some(e => e.name === 'attack-entity'), 'no attack');
+  t.is(r.gain, 1, r.text);
+  invariants(t, p);
+});
+
+test('Nov 29 review: where the walk finds a monster no stand it cannot be asked, and counts: a zombie on a pillar put up 9 off the ward after the trip read the ground (air under it as read) is held 20 s, not fought, never "not minded"', async (t) => {
+  const { p } = nov29(3_000);
+  let z: ReturnType<typeof p.animal> | undefined;
+  p.on.call.place = () => {
+    if (!z) {
+      for (let y = 63; y <= 66; y++) p.set(at(-649, y, 2118), 'dirt');
+      z = p.animal('zombie', at(-649, 67, 2118));
+    }
+    return undefined;
+  };
+  const r = await leadOn(p.ctx, p.clock);
+  const said = saidOf(p);
+  t.log(saidOn(p, /zombie/));
+  t.truthy(z);
+  t.false(said.some(x => /not minded/.test(x)), saidOn(p, /zombie/));
+  t.true(said.some(x => /^a zombie at \(-649, 67, 2118\) by the ward: no way on foot to it: held, not fought$/.test(x)), saidOn(p, /zombie/));
+  t.false(p.log.some(e => e.name === 'attack-entity'), 'no attack');
+  t.true(r.end === 'hall' || r.end === 'lock', r.text);
+  invariants(t, p);
+});
+
 test('E20 at dusk a ward in the lock walks on to a bed in the hall (H open behind the shut P; no lectern free there)', async (t) => {
   const p = homestead({ tod: 10_900, candidates: 0, at: at(-552, 63, 2138) });
   p.set(at(-553, 63, 2127), 'air');

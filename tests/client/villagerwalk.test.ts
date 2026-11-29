@@ -8,7 +8,7 @@ import { Ground } from '../../src/client/brain/boatroute.js';
 import { ringOf } from '../../src/client/brain/portal.js';
 import type { Pos, WorldMemory } from '../../src/client/brain/memory.js';
 import {
-  REACH, fenceFaults, footprintFree, inLock, lockAt, lockFaults, lockOf, lockPlan, lockPlanOf, lockReady, reach, ringAt, ringPlan, ringPlanOf, ringReady, seesFace,
+  REACH, fenceFaults, footprintFree, inLock, inSight, lockAt, lockFaults, lockOf, lockPlan, lockPlanOf, lockReady, reach, ringAt, ringPlan, ringPlanOf, ringReady, seesFace,
   sight, spanOf, withBlock, type Blocks, type LockPlan, type Placed, type RingPlan,
   BOT_WALK, FIRST_PATH, GAME_PATH, HOP_MAX, HOP_MIN, HOP_PATH, RETRACE_DROP, REUSE_MS, RIVAL_R, STROLL_DOWN, TRAP_R, botStand, corridor, firstSpot, gateLane, hopSpot, isStand,
   pathFor, reachCells, sameWay, stand, step, trapNear, wayText, yardWay, type HopOpts, type HopSpot, type NoWay, type Stand
@@ -878,6 +878,54 @@ test('drop 2 leads, drop 3 does not; retracing, 1 (D6, D7)', (t) => {
   // retracing, a stair of single steps aside is the way down; a block's rise back up from a path block too
   const stair = grid(['33333111', '33333111', '33332111']);
   t.like(pathFor(stair, feet(1, 0, 3), feet(6, 0, 1), 'lead', { retrace: true, limits: false }), { ok: true, drop: 1 });
+});
+
+test('a walk\'s own drop (Nov 29, lure.ts noWayFor: a monster after a target): the game\'s 3 comes off no ledge 9 high, 16 does; it climbs no higher for it', (t) => {
+  const ledge = grid(['99999000', '99999000', '99999000']);
+  t.like(pathFor(ledge, feet(1, 1, 9), feet(6, 1), 'game'), { ok: false, why: 'drop', size: 9 });
+  t.like(pathFor(ledge, feet(1, 1, 9), feet(6, 1), 'game', { drop: 16 }), { ok: true, drop: 9 });
+  t.like(pathFor(ledge, feet(1, 1, 9), feet(6, 1), 'lead', { drop: 16 }), { ok: true, drop: 9 });
+  t.like(pathFor(ledge, feet(6, 1), feet(1, 1, 9), 'game', { drop: 16 }), { ok: false, why: 'rise' });
+  t.like(step(ledge, feet(4, 1, 9), 1, 0, 'game', { drop: 8 }), { why: 'drop', size: 9 });
+});
+
+test('a way not found says whether its search met ground not read (Nov 29, lure.ts noWayFor and onFoot: no proof of none): the nearest refusal is only the nearest', (t) => {
+  // a wall 9 high, one column of it not read (the grid's edges are not read either): the refusal said is the wall's rise
+  const gap = pathFor(grid(['...9...', '...9...', '...9...', '...?...', '...9...']), feet(0, 1), [feet(6, 1)], 'game', { drop: 16, limits: { path: 32, nodes: 768 } });
+  t.like(gap, { ok: false, why: 'rise', size: 9, unread: true });
+  // a pen walled whole, read whole: no way, and nothing unread met; one cell of its wall not read: the same rise, unread
+  const pen = pathFor(grid(['9999999', '9.9...9', '9.9...9', '9999999']), feet(1, 1), [feet(4, 1)], 'game', { drop: 16 });
+  t.like(pen, { ok: false, why: 'rise', size: 9 });
+  t.false('unread' in pen, JSON.stringify(pen));
+  t.like(pathFor(grid(['9?99999', '9.9...9', '9.9...9', '9999999']), feet(1, 1), [feet(4, 1)], 'game', { drop: 16 }), { ok: false, why: 'rise', size: 9, unread: true });
+  // a start not read: unread too; a way found has no such word
+  t.like(pathFor(grid(['?......']), feet(0, 0), [feet(6, 0)], 'game'), { ok: false, why: 'unread', unread: true });
+  t.false('unread' in pathFor(grid(['.......']), feet(0, 0), [feet(6, 0)], 'game'));
+});
+
+test('inSight (Nov 29, lure.ts: a skeleton\'s bow): only a block read as a whole full cube stops the line; a slab, a fence, glass panes, plants and a cell not read do not', (t) => {
+  const g = new Ground(50, 40);
+  const fill = (x1: number, x2: number, y1: number, y2: number, z: number, s: string) => { for (let x = x1; x <= x2; x++) for (let y = y1; y <= y2; y++) g.set(x, y, z, s); };
+  fill(0, 10, 50, 89, 0, 'air');
+  const a = { x: 0.5, y: 61.74, z: 0.5 }, b = { x: 9.5, y: 61.62, z: 0.5 };
+  t.true(inSight(g, a, b), 'open air');
+  g.set(5, 61, 0, 'stone');
+  t.false(inSight(g, a, b), 'a stone across it');
+  for (const s of ['oak_slab[type=bottom,waterlogged=false]', 'oak_fence', 'glass_pane', 'short_grass', 'water[level=0]']) { g.set(5, 61, 0, s); t.true(inSight(g, a, b), s); }
+  // (a column not read: no proof of a wall)
+  const h = new Ground(50, 40);
+  for (let x = 0; x <= 10; x++) if (x !== 5) for (let y = 50; y < 90; y++) h.set(x, y, 0, 'air');
+  t.true(inSight(h, a, b), 'not read');
+  g.set(5, 61, 0, 'oak_leaves[distance=1,persistent=true,waterlogged=false]');
+  t.false(inSight(g, a, b), 'leaves');
+  // up a shaft at a slant: the shaft's wall stops it, an open pit does not
+  const pit = new Ground(50, 40);
+  for (let x = 0; x <= 10; x++) for (let y = 50; y < 90; y++) pit.set(x, y, 0, y < 62 ? 'dirt' : 'air');
+  const deep = { x: 6.5, y: 53.74, z: 0.5 }, top = { x: 1.5, y: 63.62, z: 0.5 };
+  for (let y = 53; y <= 61; y++) for (let x = 5; x <= 7; x++) pit.set(x, y, 0, 'air');
+  t.false(inSight(pit, deep, top), 'a shaft 3 wide');
+  for (let y = 53; y <= 61; y++) for (let x = 2; x <= 7; x++) pit.set(x, y, 0, 'air');
+  t.true(inSight(pit, deep, top), 'an open pit');
 });
 
 test('water is a wall to the lead rules, a way to the game; 9 wide it is no way and says so (D9, A10)', (t) => {

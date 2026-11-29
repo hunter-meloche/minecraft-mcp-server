@@ -12,7 +12,7 @@ import {
   type Change, type ClockSays, type FetchMemory, type LureClock, type Looked, type Trip, type Ward, type WardSight, type YardGateWay
 } from './fetch.js';
 import {
-  HOP_NODES, HOP_PATH, RETRACE_DROP, TRAP_R, botStand, corridor, fenceFaults, firstSpot, gateLane, hopSpot, inLock, lockOf, pathFor, reachCells, ringPlanOf, sameWay, stand,
+  EYE, GAME_NODES, HOP_NODES, HOP_PATH, RETRACE_DROP, TRAP_R, botStand, corridor, fenceFaults, firstSpot, gateLane, hopSpot, inLock, inSight, lockOf, pathFor, reachCells, ringPlanOf, sameWay, stand,
   step as walkStep, trapNear, wayText, withBlock, yardWay, isStand,
   type Area, type Circle, type FenceRead, type HopOpts, type HopSpot, type JobSite, type Lock, type NoWay, type Stand, type YardGround
 } from './villagerwalk.js';
@@ -145,6 +145,36 @@ const PANIC_R = 12;
 const CREEPER_R = 12;
 const AWAY_FROM_WARD = 10;
 const HOSTILE_HOLD_S = 20;
+/**
+ * Which monsters count (`comes`): only one that can come to the ward or the bot. On Nov 29 the first real trip was led
+ * off twice for a creeper 16 below in a cave and held three times to fight a zombie 60 below (the bot on the surface at
+ * 70-74, every test across the ground) and released 230 s from the gate, the clock spent on them. A monster on foot
+ * comes up from MOB_UP below at most: it climbs single steps (the game's jump of 1.125), so 6 or more below with solid
+ * ground between it has no quick way up (and a walk that found one would be 6 cells across at the least: it is asked
+ * again as it comes).
+ */
+const MOB_UP = 5;
+/**
+ * And down from MOB_DROP above: a monster after a target falls farther than the game walk's 3 (a mob strolling):
+ * Mob.getMaxFallDistance [B], 3 + its health over a third of its most, less 4 for each step of difficulty under hard,
+ * 16 for a whole zombie on hard (12 on normal). The server's difficulty is not asked: hard's, the farthest.
+ */
+const MOB_DROP = 16;
+/** Its walk to the ward or the bot, as the ward's own ways are asked (the game's rules): this many steps at most (twice a zombie's 16 round the ward, for the way round), in the game's 768 nodes. */
+const MOB_PATH = 32;
+/** A creeper harms without coming, through a wall: within this in 3D it counts whatever the walk (it lights within 3). */
+const AFAR_R = 8;
+/**
+ * The skeleton kinds harm from afar: within SHOT_R in 3D of the ward or the bot, and in sight of it (villagerwalk
+ * inSight, eye to eye), one counts whatever the walk. Its bow reaches 15 (RangedBowAttackGoal) and it takes a target it
+ * sees within 16, the old lead-off's 16: one at the bottom of an open pit 10 below shoots up at the bot by the ward, and
+ * the arrows that miss go by the villager. One in a cave under the land sees nobody, and is asked as the others are.
+ */
+const SHOOTS = /^(skeleton|stray|bogged)$/;
+const SHOT_R = 16;
+const SKELETON_EYE = 1.74;
+/** Monsters whose way is no walk (a spider climbs a wall, a drowned swims up, a phantom, a vex, a ghast, a blaze or a breeze flies, an enderman blinks): by their distance alone, as before. */
+const NOT_ON_FOOT = /^(spider|cave_spider|drowned|phantom|vex|ghast|blaze|breeze|enderman)$/;
 /** D27: an iron golem within this of the ward's way to the next lure stands in its lane: waited for, then the hop aside of it, this far. */
 const GOLEM_LANE = 1.5;
 const GOLEM_WAIT_S = 10;
@@ -297,6 +327,13 @@ interface Plan {
   yardSaid?: boolean;
   /** the first lure's spots that took no ward: none of them is asked again (4.1's nearer spot, C7's one off: another cell) */
   spentAt?: Pos[];
+  /** monsters by id: why each cannot come, for its cell and the cells it was asked toward (asked again when one moves); those said not minded (once a trip) */
+  mobs?: Map<string, { k: string; why?: string }>;
+  unminded?: Set<string>;
+  /** a zombie that comes and that the bot has no way on foot to: held from then, HOSTILE_HOLD_S at most, never fought (the guards' clock) */
+  unreached?: Map<string, number>;
+  /** a zombie by the first lure's candidates the bot had no way on foot to: said once (its own mark: the guards still hold for it) */
+  unfought?: Set<string>;
 }
 const plans = new WeakMap<WorldMemory, Plan>();
 
@@ -1127,9 +1164,91 @@ function clockNow(f: FetchMemory, tod: number, inside: boolean): ClockSays {
 }
 
 /**
+ * Why a monster cannot come to any of `to` (the ward, the bot: where they stand), or undefined: it can, and counts.
+ * Not on foot: it can (its way is no walk). A creeper within AFAR_R of one in 3D, or a skeleton-kind within SHOT_R in
+ * sight of one: it can, whatever the walk. Else its height first (from MOB_UP below to MOB_DROP above one of them),
+ * then, on the trip's ground, the game's walk from its cell to theirs in MOB_PATH steps, its fall a chasing monster's
+ * (MOB_DROP). What is not known is no proof of none, and counts: a monster whose own cell is not on the trip's ground
+ * (under the band's floor, over its top, in a chunk not loaded, or a column readBand has not come to yet: the zombie
+ * on the lawn by the north gate, 4 from the ward); one the walk finds no stand for where it is (the game's rules, as
+ * pathFor begins: no floor under it as read, a monster in mid-fall or on a block put since the read); and one whose
+ * walk met ground not read anywhere (pathFor's `unread`: the refusal said is only the nearest, and a wall with one
+ * unread gap round it says "a rise of 9"). Only the height keeps such a one out, as it did the Nov 29 creeper 16 below
+ * and zombie 60 below, both under the band.
+ */
+function noWayFor(g: Ground, e: Looked, to: readonly Pos[], open?: readonly Pos[]): string | undefined {
+  const p = e.position!;
+  if (NOT_ON_FOOT.test(e.name)) return undefined;
+  if (e.name === 'creeper' && to.some(q => dist(p, q) <= AFAR_R)) return undefined;
+  if (SHOOTS.test(e.name) && to.some(q => dist(p, q) <= SHOT_R && inSight(g, { ...p, y: p.y + SKELETON_EYE }, { ...q, y: q.y + EYE }))) return undefined;
+  const dy = to.map(q => Math.round(p.y - q.y));
+  if (!dy.some(d => d >= -MOB_UP && d <= MOB_DROP)) {
+    const d = dy.reduce((a, b) => (Math.abs(b) < Math.abs(a) ? b : a));
+    return d < 0 ? `${-d} below: no way up` : `${d} above: no way down`;
+  }
+  const c = cell(p), st = g.state(c.x, c.y, c.z), y0 = Math.floor(p.y + 0.25);
+  if (st === undefined || st === null) return undefined;
+  if (![0, 1, -1, 2, -2].some(d => isStand(stand(g, c.x, y0 + d, c.z, 'game')))) return undefined;
+  const w = pathFor(g, p, to.map(cell), 'game', { drop: MOB_DROP, limits: { path: MOB_PATH, nodes: GAME_NODES }, ...(open?.length ? { open } : {}) });
+  if (w.ok || w.unread) return undefined;
+  return `no way on foot in ${MOB_PATH} steps (${wayText(w)})`;
+}
+
+/**
+ * Whether a monster counts for the trip (the lead-off, the hold and the fight, any wait or stop it causes): it can come
+ * to `to` (noWayFor). Asked at every poll, so answered once for its cell and theirs; one that cannot is said once a trip.
+ */
+function comes(ctx: GoalContext, plan: Plan, e: Looked, to: readonly Pos[], open?: readonly Pos[]): boolean {
+  if (!e.position) return false;
+  const id = e.uuid ?? `#${e.id}`, k = [e.position, ...to, ...(open ?? [])].map(q => key3(cell(q))).join(' ');
+  const mobs = (plan.mobs ??= new Map()), m = mobs.get(id);
+  const why = m && m.k === k ? m.why : noWayFor(plan.ground, e, to, open);
+  if (!m || m.k !== k) mobs.set(id, { k, why });
+  if (why && !(plan.unminded ??= new Set()).has(id)) {
+    plan.unminded.add(id);
+    say(ctx, `a ${e.name} at ${fmt(e.position)}, ${why}, not minded`);
+  }
+  return !why;
+}
+
+/**
+ * Whether the bot reaches a monster on foot: the game's walk from where it stands to the monster's cell (its own fall
+ * of 3), MOB_PATH steps at most, on the trip's ground. A walk that met ground not read is no proof of none: the fight's
+ * own walk tries (a zombie on the lawn by the ward in a column not read yet is fought, as before Nov 29).
+ */
+const onFoot = (g: Ground, me: Pos, e: Looked): boolean => {
+  const w = pathFor(g, me, cell(e.position!), 'game', { limits: { path: MOB_PATH, nodes: GAME_NODES } });
+  return w.ok || !!w.unread;
+};
+
+/**
+ * A lone zombie-kind that comes (`comes`), fought with an axe (never a sword by a villager): only one the bot reaches on
+ * foot (`onFoot`; the fight's own walk would dig or pillar to one it does not: on Nov 29 to a zombie 60 below, three
+ * times). One it does not reach: held while it comes, HOSTILE_HOLD_S at most, then not held for again. 'hold', or
+ * undefined: not held.
+ */
+async function fight(ctx: GoalContext, plan: Plan, z: Looked, me: Pos, now: number): Promise<'hold' | undefined> {
+  const id = z.uuid ?? `#${z.id}`;
+  if (!onFoot(plan.ground, me, z)) {
+    const since = (plan.unreached ??= new Map()).get(id);
+    if (since === undefined) {
+      plan.unreached.set(id, now);
+      say(ctx, `a ${z.name} at ${fmt(z.position!)} by the ward: no way on foot to it: held, not fought`);
+      return 'hold';
+    }
+    return now - since < HOSTILE_HOLD_S * 1000 ? 'hold' : undefined;
+  }
+  say(ctx, `a ${z.name} at ${fmt(z.position!)} by the ward: held, fought`);
+  const axe = ((await ctx.call<{ items?: { name: string; slot: number }[] }>('inventory').catch(() => undefined))?.items ?? []).find(i => i.slot < SLOTS && /_axe$/.test(i.name));
+  if (axe) await ctx.call('item.select', { name: axe.name }).catch(() => undefined);
+  await ctx.act('attack-entity', { target: `#${z.id}`, maxDistance: 24, timeoutMs: HOSTILE_HOLD_S * 1000, collect: false }).catch(() => undefined);
+  return 'hold';
+}
+
+/**
  * The guards of 4.3, asked at every poll: a player staying, a zombie by the ward, a creeper or a skeleton after the
- * bot, illagers, the ward hurt, the bot hurt or hungry, a screen open. Undefined: on. 'hold': the poll waits (the lure
- * stands). A LeadEnd: the trip ended here.
+ * bot (a monster only one that can come to the ward or the bot: `comes`), illagers, the ward hurt, the bot hurt or
+ * hungry, a screen open. Undefined: on. 'hold': the poll waits (the lure stands). A LeadEnd: the trip ended here.
  */
 async function guards(ctx: GoalContext, clk: LureClock, plan: Plan, look: Look, ward: Looked | undefined, inside: boolean, runOn: boolean): Promise<LeadEnd | 'hold' | undefined> {
   const f = fetchOf(ctx.world), t = f.trip!, me = look.me, wAt = ward?.position ?? wardOf(f)?.last.at ?? me;
@@ -1154,15 +1273,18 @@ async function guards(ctx: GoalContext, clk: LureClock, plan: Plan, look: Look, 
     plan.health.push(ward.health);
     if (plan.health.length > 3) plan.health.shift();
     if (ward.health <= low - 1) {
-      const by = look.rows.find(e => e.name !== 'villager' && e.name !== 'player' && e.position && dist(e.position, wAt) <= 8 && /zombie|husk|drowned|skeleton|creeper|spider|pillager|vindicator/.test(e.name));
+      const by = look.rows.find(e => e.name !== 'villager' && e.name !== 'player' && e.position && dist(e.position, wAt) <= 8 && /zombie|husk|drowned|skeleton|creeper|spider|pillager|vindicator/.test(e.name)
+        && comes(ctx, plan, e, [wAt]));
       plan.hurtBy++;
       plan.fellAt = look.now;
       say(ctx, `the ward's health fell to ${ward.health} at ${fmt(wAt)}${by ? `: a ${by.name} by it` : ': cause not seen'}`);
       if (!by && plan.hurtBy >= 2) f.halt ??= { at: look.now, why: `the ward was hurt twice, cause not seen (health ${ward.health})` };
     }
   }
-  // (a hostile within 8 of it: if it is gone now, it is dead, 2.1)
-  const close = look.rows.find(e => e.position && dist(e.position, wAt) <= 8 && /zombie|husk|drowned|skeleton|creeper|spider|pillager|vindicator|evoker|ravager|vex/.test(e.name));
+  // (a hostile within 8 of it that can come to it: if it is gone now, it is dead, 2.1. Every monster below counts only
+  // so: `comes`, the Nov 29 trip's creeper 16 below in a cave and zombie 60 below)
+  const close = look.rows.find(e => e.position && dist(e.position, wAt) <= 8 && /zombie|husk|drowned|skeleton|creeper|spider|pillager|vindicator|evoker|ravager|vex/.test(e.name)
+    && comes(ctx, plan, e, [wAt]));
   if (close) plan.hostileBy = { name: close.name, t: look.now };
   // illagers: two or more, or any pillager, within 64; ahead or round: the lure up, the ward free to flee, home
   const ill = look.rows.filter(e => ILLAGER.test(e.name) && e.position && dist(e.position, wAt) <= 64);
@@ -1174,18 +1296,14 @@ async function guards(ctx: GoalContext, clk: LureClock, plan: Plan, look: Look, 
       return astray(ctx, clk, plan, `illagers ahead (a ${ill[0].name} at ${fmt(ill[0].position!)}): let free to flee`);
     }
   }
-  // a lone zombie-kind within 16 of the ward: the bot between them, fought with an axe (never a sword by a villager)
-  const zombies = look.rows.filter(e => ZOMBIE.test(e.name) && e.position && horiz(e.position, wAt) <= ZOMBIE_R);
-  if (zombies.length === 1) {
-    const z = zombies[0];
-    say(ctx, `a ${z.name} at ${fmt(z.position!)} by the ward: held, fought`);
-    const axe = ((await ctx.call<{ items?: { name: string; slot: number }[] }>('inventory').catch(() => undefined))?.items ?? []).find(i => i.slot < SLOTS && /_axe$/.test(i.name));
-    if (axe) await ctx.call('item.select', { name: axe.name }).catch(() => undefined);
-    await ctx.act('attack-entity', { target: `#${z.id}`, maxDistance: 24, timeoutMs: HOSTILE_HOLD_S * 1000, collect: false }).catch(() => undefined);
-    return 'hold';
-  }
-  // a creeper within 12 of the bot, or a skeleton: the bot walks 10 or more from the ward, to the side away from the way
-  const after = look.rows.find(e => e.position && ((e.name === 'creeper' && horiz(e.position, me) <= CREEPER_R) || (e.name === 'skeleton' && horiz(e.position, me) <= 16)));
+  // a lone zombie-kind within 16 of the ward that can come to it or the bot: the bot between them, fought with an axe
+  // (never a sword by a villager), if the bot reaches it on foot
+  const zombies = look.rows.filter(e => ZOMBIE.test(e.name) && e.position && horiz(e.position, wAt) <= ZOMBIE_R && comes(ctx, plan, e, [wAt, me]));
+  if (zombies.length === 1 && await fight(ctx, plan, zombies[0], me, look.now) === 'hold') return 'hold';
+  // a creeper within 12 of the bot, or a skeleton, that can come (never off the ward's side for one that cannot): the
+  // bot walks 10 or more from the ward, to the side away from the way
+  const after = look.rows.find(e => e.position && ((e.name === 'creeper' && horiz(e.position, me) <= CREEPER_R) || (e.name === 'skeleton' && horiz(e.position, me) <= 16))
+    && comes(ctx, plan, e, [wAt, me]));
   if (after) {
     const dx = me.x - wAt.x, dz = me.z - wAt.z, d = Math.hypot(dx, dz) || 1;
     const to = { x: Math.floor(wAt.x + dx / d * (AWAY_FROM_WARD + 2)), y: Math.floor(me.y), z: Math.floor(wAt.z + dz / d * (AWAY_FROM_WARD + 2)) };
@@ -1264,7 +1382,7 @@ async function watch(ctx: GoalContext, clk: LureClock, plan: Plan, lure: Pos, in
     best = Math.min(best, d);
     const el = (look.now - t0) / 1000;
     if (!still || horiz(still.at, e.position) >= 0.5) still = { at: { ...e.position }, t: look.now };
-    const hostile = look.rows.some(o => o.position && /zombie|husk|drowned|pillager|vindicator/.test(o.name) && dist(o.position, e.position!) <= 8);
+    const hostile = look.rows.some(o => o.position && /zombie|husk|drowned|pillager|vindicator/.test(o.name) && dist(o.position, e.position!) <= 8 && comes(ctx, plan, o, [e.position!]));
     if (d > FLIP_R && !e.sleeping && !hostile && look.now - still.t >= STILL_S * 1000) return { v: 'still' };
     const came = d0 - best;
     // (not 3 nearer in APPROACH_S: waited on to MISS_MAX_S, then a miss)
@@ -2252,7 +2370,8 @@ async function gateIn(ctx: GoalContext, clk: LureClock, plan: Plan): Promise<'ya
         // in the lane: G clicked shut (the hold stays: it opens nothing), 3 s, then open again
         const inLane = !!row?.position && laneCells.some(c => same(c, { ...cell(row.position!), y: c.y }));
         if (shutTill === undefined && spells < SHUT_SPELLS && !inLane) {
-          const out = l.rows.find(e => e.position && HOSTILE.test(e.name) && inBy(e.position) < 0 && dist(e.position, mid(G.at)) <= HOSTILE_OUT_R)
+          const out = l.rows.find(e => e.position && HOSTILE.test(e.name) && inBy(e.position) < 0 && dist(e.position, mid(G.at)) <= HOSTILE_OUT_R
+            && comes(ctx, plan, e, [row?.position ?? w.last.at, l.me], [G.at]))
             ?? animalsBy(l.rows, G.at, ANIMAL_OUT_R).find(e => inBy(e.position!) >= 0);
           if (out && (await gateRead(ctx, G.at)) === true) {
             await ctx.call('useOn', { x: G.at.x, y: G.at.y, z: G.at.z, face: 'up', toggle: true }).catch(() => undefined);
@@ -2749,9 +2868,15 @@ async function firstLure(ctx: GoalContext, clk: LureClock, plan: Plan, t: Trip, 
     const me = await here(ctx), f = fetchOf(world);
     // a zombie by the candidates: fought first (the guard), then the lure (a panicking villager takes no job, and by a
     // zombie that stands it hovers about 8 off: within 12 counts)
+    // (one that can come to them or the bot, and that the bot reaches on foot: `comes`, `onFoot`)
     const pre0 = await lookNow(ctx, clk);
-    const z = pre0.rows.find(e => ZOMBIE.test(e.name) && e.position && pre0.rows.some(c => c.name === 'villager' && c.position && cands.some(k => k.uuid === c.uuid) && dist(c.position, e.position!) <= PANIC_R));
-    if (z) {
+    const by = (e: Looked) => pre0.rows.filter(c => c.name === 'villager' && c.position && cands.some(k => k.uuid === c.uuid) && dist(c.position, e.position!) <= PANIC_R).map(c => c.position!);
+    const z = pre0.rows.find(e => ZOMBIE.test(e.name) && e.position && by(e).length && comes(ctx, plan, e, [...by(e), me]));
+    // (its mark is the first lure's own: the guards' 20 s hold for it, once the lead is on, is not spent here)
+    if (z && !onFoot(plan.ground, me, z)) {
+      const id = z.uuid ?? `#${z.id}`;
+      if (!(plan.unfought ??= new Set()).has(id)) { plan.unfought.add(id); say(ctx, `a ${z.name} at ${fmt(z.position!)} by the candidates: no way on foot to it, not fought`); }
+    } else if (z) {
       say(ctx, `a ${z.name} at ${fmt(z.position!)} by the candidates: fought first`);
       const axe = ((await ctx.call<{ items?: { name: string; slot: number }[] }>('inventory').catch(() => undefined))?.items ?? []).find(i => i.slot < SLOTS && /_axe$/.test(i.name));
       if (axe) await ctx.call('item.select', { name: axe.name }).catch(() => undefined);
