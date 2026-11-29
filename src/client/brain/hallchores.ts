@@ -1466,12 +1466,20 @@ async function rollChore(ctx: GoalContext, first: HallVillager): Promise<string>
     if (end) return `rerolled the librarian ${rerolled} times (${lib.rolls} rolls in all), no Mending yet: ${end}`;
     // the reroll: the lectern out (never with a gate open: breakSite), the job gone, the lectern back, a librarian again
     await breakSite(ctx, cell, 'lectern');
+    const gone = await jobGone(ctx, v.id);
+    if (!gone) {
+      // kept with the lectern out (Nov 29: 4 times in a run, the same frost_walker read back each time): no reroll, nor
+      // any while whatever holds the job holds it (another job site in reach, or a trade): the lectern back, the offers
+      // read still stand (no roll counted), and the chore passed over as a failure
+      say(ctx, `librarian: the villager (${v.id}) kept its job with the lectern gone`);
+      await placeSite(ctx, cell, 'lectern');
+      ctx.save?.();
+      throw new Error(`the librarian (${v.id}) kept its job with the lectern out: no reroll (${rerolled} this run, ${lib.rolls} rolls in all)`);
+    }
     countRoll(lib, day);
     rerolled++;
     lib.read = false;
     ctx.save?.();
-    const gone = await jobGone(ctx, v.id);
-    if (!gone) say(ctx, `librarian: the villager (${v.id}) kept its job with the lectern gone`);
     await placeSite(ctx, cell, 'lectern');
     lib.placedAt = clock(ctx);
     // (out of the job site's way: the villager walks up to it to take the job)

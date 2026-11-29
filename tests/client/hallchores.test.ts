@@ -851,6 +851,21 @@ test('the roll lines count new offers read: a new entity id over offers read alr
   t.regex(JSON.stringify(chorePlan(snap([]), world)), /the librarian rerolled 30 times today: the rest tomorrow/);
 });
 
+test('a librarian that keeps its job with the lectern out (Nov 29: 4 rerolls in a run read the same frost_walker back): the lectern back, no roll counted, the chore failed and passed over', async (t) => {
+  const world = fiveBeds();
+  const vs = [villager(1, 'fletcher', { x: -552.5, y: 63, z: 2129.5 }, { offers: [sticks(0)] }), villager(2, 'librarian', { x: -554.5, y: 63, z: 2129.5 }, { offers: [paper(0), shelf(1)] })];
+  noteHall(world, vs.map(seenOf), T0);
+  hallChoresOf(world).librarian = { state: 'rolling', id: 2, read: true, rolls: 6, day: 7, today: 1, bought: 0 };
+  const h = hallAt(world, vs, [], { keepsJob: true, librarians: Array.from({ length: 6 }, () => [paper(0), shelf(1)]) });
+  await t.throwsAsync(hallChoresGoal.run(h.ctx), { message: 'the librarian (2) kept its job with the lectern out: no reroll (0 this run, 6 rolls in all)' });
+  t.is(h.calls.filter(c => c === `dig.here ${k(LECTERN)}`).length, 1);
+  t.is(h.blocks.get(k(LECTERN)), 'lectern');
+  t.deepEqual(h.lines.filter(l => /^librarian: roll/.test(l)), []);
+  t.like(world.hallChores!.librarian, { rolls: 6, today: 1, read: true, id: 2 });
+  t.is(world.hallChores!.failed?.roll, T0);
+  t.not(choreOf(chorePlan(snap([], { now: T0 + MINUTE }), world)), 'roll');
+});
+
 test('a lectern no villager takes: its wait counted from when it went down, the decline names it (not its makings), and after a few runs with no taker the chore is passed over', async (t) => {
   const world = fiveBeds();
   const vs = [villager(3, 'none', { x: -554.5, y: 63, z: 2129.5 })];
