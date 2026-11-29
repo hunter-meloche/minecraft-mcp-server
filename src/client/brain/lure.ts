@@ -12,7 +12,7 @@ import {
   type Change, type ClockSays, type FetchMemory, type LureClock, type Looked, type Trip, type Ward, type WardSight, type YardGateWay
 } from './fetch.js';
 import {
-  EYE, GAME_NODES, HOP_NODES, HOP_PATH, RETRACE_DROP, TRAP_R, botStand, corridor, fenceFaults, firstSpot, gateLane, hopSpot, inLock, inSight, lockOf, pathFor, reachCells, ringPlanOf, sameWay, stand,
+  EYE, FIRST_PATH, GAME_NODES, HOP_NODES, HOP_PATH, MARK_CLEAR, OPEN_FAR, RETRACE_DROP, TRAP_R, botStand, corridor, fenceFaults, firstSpot, gateLane, hopSpot, inLock, inSight, lockOf, pathFor, reachCells, ringPlanOf, sameWay, stand,
   step as walkStep, trapNear, wayText, withBlock, yardWay, isStand,
   type Area, type Circle, type FenceRead, type HopOpts, type HopSpot, type JobSite, type Lock, type NoWay, type Stand, type YardGround
 } from './villagerwalk.js';
@@ -80,6 +80,14 @@ const SLOTS = 36;
 /** The band read either side of the way home, and how far round the bot a read reaches (the chunks it holds). */
 const BAND = 24;
 const READ_NEAR = 80;
+/**
+ * foreign.marks lists this many at most a call (Foreign.java: the nearest the box's middle first); a box holding more
+ * is read in quarters, down to one no wider than MARKS_TILE. The box round a first lure's candidate: as far as its spot
+ * can be (FIRST_PATH lead cells, the open spot's OPEN_FAR straight) and MARK_CLEAR more.
+ */
+const MARKS_MAX = 512;
+const MARKS_TILE = 8;
+const MARKS_R = Math.max(FIRST_PATH, OPEN_FAR) + MARK_CLEAR;
 /** The look's reach for the ward (by uuid), and for players (playerNow: within 32 of the bot or the ward, seen to 128). */
 const SEE_R = 64;
 const PLAYER_R = 32;
@@ -310,7 +318,7 @@ interface Plan {
   pinAvoid?: Circle[];
   /** a still ward's UNWEDGE: which step it is on, where */
   wedge?: { ward: string; at: Pos; stage: number };
-  /** the village's marks (foreign.marks, any kind) the first lure keeps 3 off */
+  /** the village's marks (foreign.marks, any kind) the first lure keeps 3 off, round its candidates (marksRound) */
   marks?: Pos[];
   /** D27: an iron golem in the ward's lane that did not go: the next spot's way keeps this far off it */
   golem?: Circle;
@@ -2718,7 +2726,8 @@ function endBefore(ctx: GoalContext, clk: LureClock, text: string): WorkResult {
  * the village: waited 60 s, then looked only. The candidates: unemployed adults, not named, on a lead, riding, past
  * level 1, penned in, nor a ward, of this village (two bells in one look: its own only). The clock from where the bot
  * stands. The village's ground read, its job sites sorted, others' builds kept off, and the corridor from the
- * candidates' side to the gate (on water, a rise or a drop: one more band to each side of the place, asked again).
+ * candidates' side to the gate (on water, a rise or a drop: one more band to each side of the place, asked again); the
+ * village's marks round the candidates last (marksRound).
  */
 async function survey(ctx: GoalContext, clk: LureClock, plan: Plan, t: Trip, site: VillageSite): Promise<{ candidates: Looked[] } | { end: WorkResult }> {
   const world = ctx.world, me = await here(ctx);
@@ -2804,11 +2813,36 @@ async function survey(ctx: GoalContext, clk: LureClock, plan: Plan, t: Trip, sit
     ctx.dump?.('fetch-way', { site: { x: site.x, y: site.y, z: site.z, area: site.area }, from, gate: t.gate, why: approach, way: c.cells, ground: plan.ground.dump() });
     return { end: endBefore(ctx, clk, `no villager's way home from ${fmt(site)}: ${approach}`) };
   }
-  // the village's marks (any kind) the first lure keeps 3 off
-  const m = await ctx.call<{ at?: Pos[] }>('foreign.marks', { x1: a.x1, z1: a.z1, x2: a.x2, z2: a.z2, match: '.*', max: 512 }).catch(() => undefined);
-  plan.marks = Array.isArray(m?.at) ? m.at.map(cell) : [];
+  // the village's marks (any kind) the first lure keeps 3 off, round its candidates
+  plan.marks = await marksRound(ctx, candidates.map(e => e.position!));
   ctx.save?.();
   return { candidates };
+}
+
+/**
+ * The village's marks (foreign.marks, any kind) the first lure keeps MARK_CLEAR off, read round its candidates (`at`):
+ * each one's box MARKS_R out, read whole. Over a whole village's area the 512 listed, the nearest its middle, reached
+ * 25 from it in the west village's (883 markers, Nov 29): a candidate at its outskirts, 60 off, had none round it, and
+ * its first lure could go down 1 off a hay bale. A box that holds more than it lists (its `kinds` count more) is read
+ * again in quarters; a call that fails gives no marks from its box, as before, and the trip goes on.
+ */
+export async function marksRound(ctx: Pick<GoalContext, 'call'>, at: readonly Pos[]): Promise<Pos[]> {
+  const marks = new Map<string, Pos>();
+  const read = async (b: Area): Promise<void> => {
+    const r = await ctx.call<{ at?: Pos[]; kinds?: Record<string, number> }>('foreign.marks', { ...b, match: '.*', max: MARKS_MAX }).catch(() => undefined);
+    const listed = Array.isArray(r?.at) ? r.at : [];
+    const all = Object.values(r?.kinds ?? {}).reduce((n, k) => n + (Number(k) || 0), 0);
+    if (all > listed.length && b.x2 - b.x1 + 1 > MARKS_TILE) {
+      const mx = Math.floor((b.x1 + b.x2) / 2), mz = Math.floor((b.z1 + b.z2) / 2);
+      for (const q of [{ x1: b.x1, z1: b.z1, x2: mx, z2: mz }, { x1: mx + 1, z1: b.z1, x2: b.x2, z2: mz }, { x1: b.x1, z1: mz + 1, x2: mx, z2: b.z2 }, { x1: mx + 1, z1: mz + 1, x2: b.x2, z2: b.z2 }]) await read(q);
+      return;
+    }
+    for (const p of listed) { const c = cell(p); marks.set(`${c.x},${c.y},${c.z}`, c); }
+  };
+  // (two candidates in one column: one box)
+  const cols = new Map(at.map(p => [`${Math.floor(p.x)},${Math.floor(p.z)}`, cell(p)]));
+  for (const c of cols.values()) await read({ x1: c.x - MARKS_R, z1: c.z - MARKS_R, x2: c.x + MARKS_R, z2: c.z + MARKS_R });
+  return [...marks.values()];
 }
 
 type FirstSays = { v: 'flip'; e: Looked; s: number } | { v: 'not acceptable'; e: Looked } | { v: 'nobody' } | { v: 'claim'; e?: Looked } | { v: 'by'; e?: Looked } | { v: 'clock'; text: string };
@@ -2849,9 +2883,10 @@ async function watchFirst(ctx: GoalContext, clk: LureClock, plan: Plan, t: Trip,
 /**
  * The first lure, L0 (4.1): not before 100, and never where the clock says the ward could not be in the lock by 8700
  * from here; the spot (firstSpot: nearest the corridor's start, within 24 path cells of a candidate, 3 clear of a
- * village's marks, nothing over it; else an open spot 12-32 off: the game is the judge); the bot on its standing cell;
- * who reads `none` now; the lure down (`village`, inVillage); the watch. Three spots, then the lure up, the site
- * `no claim` and a dump for an offline replay. The ward is created `led` at the flip, and the trip goes on to `hop`.
+ * village's marks, nothing over it; else an open spot 12-32 off on the gate's side: the game is the judge); the bot on
+ * its standing cell, walked to from wherever SURVEY left it; who reads `none` now; the lure down (`village`,
+ * inVillage); the watch. Three spots, then the lure up, the site `no claim` and a dump for an offline replay. The ward
+ * is created `led` at the flip, and the trip goes on to `hop`.
  */
 async function firstLure(ctx: GoalContext, clk: LureClock, plan: Plan, t: Trip, candidates: Looked[]): Promise<'hop' | WorkResult> {
   const world = ctx.world;
@@ -2888,7 +2923,7 @@ async function firstLure(ctx: GoalContext, clk: LureClock, plan: Plan, t: Trip, 
     const spot = spotOff(plan, () => firstSpot(plan.ground, cands.map(c => cell(c.position!)), start, {
       bot: cell(me), marks: plan.marks ?? [], ...(plan.home ? { home: plan.home } : {}), zones: plan.zones, sites: plan.sites, avoid: t.avoid,
       lifted: liftedFor(world, plan, t), lures: tripLures(f, t.id), used: [...plan.used, ...kept, ...(plan.spentAt ?? []).map(c => ({ at: c, t: clk.now() }))], now: clk.now(),
-      retrace: true, yard: yardGround(world), ...(nearer ? { path: NEARER_FIRST, level: true } : {})
+      retrace: true, yard: yardGround(world), homeward: t.gate.outer, ...(nearer ? { path: NEARER_FIRST, level: true } : {})
     }), kept, clk.now());
     nearer = false;
     if ('why' in spot) { last = spot.why; break; }
@@ -2971,7 +3006,7 @@ async function dryRun(ctx: GoalContext, clk: LureClock, plan: Plan, t: Trip, sit
   const world = ctx.world, me = await here(ctx), lines: string[] = [];
   const hall = await hallFor(ctx);
   const o: HopOpts = { bot: cell(me), ...(plan.home ? { home: plan.home } : {}), zones: plan.zones, sites: plan.sites, avoid: t.avoid, lifted: liftedFor(world, plan, t), retrace: true, yard: yardGround(world), ...(hall ? { hall } : {}) };
-  const first = firstSpot(plan.ground, candidates.map(c => cell(c.position!)), plan.way?.[0] ?? t.gate.outer, { ...o, marks: plan.marks ?? [] });
+  const first = firstSpot(plan.ground, candidates.map(c => cell(c.position!)), plan.way?.[0] ?? t.gate.outer, { ...o, marks: plan.marks ?? [], homeward: t.gate.outer });
   lines.push('why' in first ? `first lure: ${first.why}` : `first lure at ${fmt(first.block)}`);
   let at = 'why' in first ? undefined : first.reach, n = 0, gateSpot = false;
   let last = 'why' in first ? undefined : { block: first.block, bot: first.botStand };

@@ -777,10 +777,23 @@ const POI_STROLL_DOWN = 6;
 const POI_STROLL_R = 4;
 /** The first lure within this many lead path cells of a candidate. */
 export const FIRST_PATH = 24;
+/** The first lure's open spot (no way by the model from any candidate): this far straight from the nearest, at least and at most. */
+export const OPEN_NEAR = 12;
+export const OPEN_FAR = 32;
+/** The first lure keeps this clear of a village's marks (on each axis), or 1 where no cell has it (a dense village centre). */
+export const MARK_CLEAR = 3;
 /** A lure never goes down again in a cell it stood in this recently: the game's retry backoff grows 2-20 s a miss [B]. */
 export const REUSE_MS = 20_000;
 /** The bot's careful walk to where it stands by a lure, at most, by the lead rules (a safe subset of what a careful walk does). */
 export const BOT_WALK = 40;
+/**
+ * The same walk to the first lure's standing cell: the bot comes to it from wherever SURVEY left it (by the bell, 8
+ * off), not from by the last lure as to a hop's, so as far as the village's ground is read round it (lure.ts READ_NEAR
+ * 80) and a way round some of it. BOT_WALK there held the first lure within 40 steps of the bell: the west village's
+ * candidate 51-60 steps off on open grass by its lake got none, every spot by it "no cell for the bot to stand in, see
+ * it from and walk to" (Nov 29 04:56Z, the second real trip).
+ */
+export const FIRST_WALK = 96;
 /** From where it stands the bot puts the lure on its floor: Interact.java aimPlace clicks the floor's top first, 4.5 from the eye at most. */
 const PLACE_REACH = 4.5;
 /** A villager's height (EntityType.VILLAGER is 0.6 x 1.95): the air a body stands in, from its feet's height up. */
@@ -1693,11 +1706,11 @@ export function botStand(g: Blocks, at: Pos, path: readonly Pos[], from: Pos, o:
   return botIn(lead, v, at, path, botWalk(lead, from));
 }
 
-/** The bot's own walk from where it is, as far as BOT_WALK: the stands it reaches, by the lead rules (nothing kept off: it is the bot). */
-function botWalk(lead: Walker, from: Pos): Set<string> {
+/** The bot's own walk from where it is, as far as BOT_WALK (or `max`): the stands it reaches, by the lead rules (nothing kept off: it is the bot). */
+function botWalk(lead: Walker, from: Pos, max = BOT_WALK): Set<string> {
   const s = resolve(lead, from, new Walker(lead.v, 'game', lead.o));
   if (!isStand(s)) return new Set();
-  return new Set(flood(lead, [s], BOT_WALK).nodes.map(n => `${n.s.x},${n.s.y},${n.s.z}`));
+  return new Set(flood(lead, [s], max).nodes.map(n => `${n.s.x},${n.s.y},${n.s.z}`));
 }
 
 function botIn(lead: Walker, lure: View, at: Pos, path: readonly Pos[], walk: Set<string>): Pos | undefined {
@@ -1739,7 +1752,7 @@ const LAWN = /^(grass_block|dirt|coarse_dirt|podzol|rooted_dirt|mycelium|moss_bl
 const LURE = 'fletching_table';
 
 export interface HopOpts extends PathOpts, RivalOpts {
-  /** where the bot stands now: it walks to its standing cell by the lead rules, BOT_WALK at most */
+  /** where the bot stands now: it walks to its standing cell by the lead rules, BOT_WALK at most (FIRST_WALK to the first lure's) */
   bot: Pos;
   /** cells a lure of this trip stood in, and when (ms, with `now`): none goes down again within REUSE_MS */
   used?: readonly { at: Pos; t: number }[];
@@ -1863,19 +1876,21 @@ function hopIn(base: View, wl: { lead: Walker; plain: Walker; game: Walker }, wa
 /**
  * The first lure, L0 (4.1): the hop spot nearest the corridor's start (`start`) within FIRST_PATH lead path cells of a
  * candidate (any of them: whoever flips is the ward), with no mark of a village's (foreign.marks, any kind) within 3 of
- * it, or within 1 where no cell has 3 (a dense village centre), and nothing over it to the band's top. Where no
+ * it, or within 1 where no cell has 3 (a dense village centre), and nothing over it to the band's top; the bot's cell
+ * by it one it walks to from where it stands in FIRST_WALK steps (it comes from where SURVEY left it). Where no
  * candidate has a way by the model (indoors, upstairs: it knows no house), an open spot 12-32 straight from the
- * candidate nearest `start`, on `start`'s side of it, with the same questions but the way (`open`): the game is the
- * judge (live, a villager 23 off and 6 up, indoors, set off within 1 s, Nov 24). `from`: the candidate whose way it is.
+ * candidate nearest `start`, on the home side of it (`homeward`, the yard gate's outer cell; `start` where none is
+ * given), with the same questions but the way (`open`): the game is the judge (live, a villager 23 off and 6 up,
+ * indoors, set off within 1 s, Nov 24). `from`: the candidate whose way it is.
  */
-export function firstSpot(g: Blocks, candidates: readonly Pos[], start: { x: number; z: number }, o: HopOpts & { marks?: readonly Pos[]; path?: number; level?: boolean }):
-  (HopSpot & { from?: Pos; open?: true }) | { why: string } {
+export function firstSpot(g: Blocks, candidates: readonly Pos[], start: { x: number; z: number },
+  o: HopOpts & { marks?: readonly Pos[]; path?: number; level?: boolean; homeward?: { x: number; z: number } }): (HopSpot & { from?: Pos; open?: true }) | { why: string } {
   // (`path`: the flood's reach from the candidates, FIRST_PATH unless the first lure asks nearer; `level`: on the
   // candidate's own level only, 4.1's spot nearer the nearest after nobody came)
   const reach = o.path ?? FIRST_PATH;
   const base = View.of(g, o.bot.y, ...candidates.map(c => c.y));
   const plain = new Walker(base, 'lead', { open: o.open, yard: o.yard, ringed: o.ringed }), game = new Walker(base, 'game', { open: o.open });
-  const walk = botWalk(plain, o.bot);
+  const walk = botWalk(plain, o.bot, FIRST_WALK);
   const keep = keeperOf(o), marks = o.marks ?? [];
   let why = '';
   for (const retrace of o.retrace ? [true, false] : [false]) {
@@ -1886,7 +1901,7 @@ export function firstSpot(g: Blocks, candidates: readonly Pos[], start: { x: num
     const { nodes } = flood(lead, froms, reach, keep);
     const home = midOf(start), mid = (s: Stand) => ({ x: s.x + 0.5, z: s.z + 0.5 });
     const spots = nodes.filter(n => n.d > 0).sort((a, b) => hdist(mid(a.s), home) - hdist(mid(b.s), home) || a.d - b.d);
-    for (const clear of [3, 1]) {
+    for (const clear of [MARK_CLEAR, 1]) {
       let tried = 0;
       for (const n of spots) {
         let root = n;
@@ -1901,16 +1916,17 @@ export function firstSpot(g: Blocks, candidates: readonly Pos[], start: { x: num
       }
     }
   }
-  // no way from any candidate by the model: an open spot near the nearest, on the home side
+  // no way from any candidate by the model: an open spot near the nearest, on the home side (the gate's: where the
+  // corridor runs from a candidate, its start is that candidate's own cell, and no cell 12-32 off is nearer it, Nov 29)
   const nearest = [...candidates].sort((a, b) => hdist(a, start) - hdist(b, start))[0];
   if (!nearest) return { why: 'no candidate' };
-  const near = midOf(nearest), home = midOf(start), mid = (s: Stand) => ({ x: s.x + 0.5, z: s.z + 0.5 });
-  const { nodes } = flood(plain, [resolve(plain, o.bot, game)].filter(isStand), 64, keep);
+  const near = midOf(nearest), home = midOf(o.homeward ?? start), mid = (s: Stand) => ({ x: s.x + 0.5, z: s.z + 0.5 });
+  const { nodes } = flood(plain, [resolve(plain, o.bot, game)].filter(isStand), FIRST_WALK, keep);
   const open = nodes.map(n => n.s).filter(s => {
     const d = hdist(mid(s), near);
-    return d >= 12 - EPS && d <= 32 + EPS && hdist(mid(s), home) < hdist(near, home);
+    return d >= OPEN_NEAR - EPS && d <= OPEN_FAR + EPS && hdist(mid(s), home) < hdist(near, home);
   }).sort((a, b) => hdist(mid(a), near) - hdist(mid(b), near));
-  for (const clear of [3, 1]) {
+  for (const clear of [MARK_CLEAR, 1]) {
     for (const s of open) {
       if (spotWhy(base, s, o, { marks, clear })) continue;
       const at = posOf(s), lure = base.with(at, LURE);
@@ -1920,7 +1936,7 @@ export function firstSpot(g: Blocks, candidates: readonly Pos[], start: { x: num
       if (bot) return { block: at, reach: posOf(reach[0]), botStand: bot, path: [], drop: 0, open: true };
     }
   }
-  return { why: `no first lure: ${why || 'no cell within reach of a candidate'}; no open spot 12-32 from ${fmt({ x: Math.floor(nearest.x), y: Math.floor(nearest.y), z: Math.floor(nearest.z) })} either` };
+  return { why: `no first lure: ${why || 'no cell within reach of a candidate'}; no open spot ${OPEN_NEAR}-${OPEN_FAR} from ${fmt({ x: Math.floor(nearest.x), y: Math.floor(nearest.y), z: Math.floor(nearest.z) })} either` };
 }
 
 // ------------------------------------------------------------------------------------------------ the corridor and the yard's way

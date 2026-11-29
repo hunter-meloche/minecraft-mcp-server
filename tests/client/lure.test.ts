@@ -2,9 +2,9 @@ import test, { type ExecutionContext } from 'ava';
 import type { Pos, WorldMemory } from '../../src/client/brain/memory.js';
 import type { VillageSite } from '../../src/client/brain/village.js';
 import { endTrip, fetchOf, needParts, peekFetch, restoreOrder, startNeed, wardOut, type Change, type FetchMemory, type Trip, type Ward, type YardGateWay } from '../../src/client/brain/fetch.js';
-import { approachWhy, fetchRun, gateWays, laneWhy, leadOn, outsideSpot, prep, prepSite, type Spot } from '../../src/client/brain/lure.js';
+import { approachWhy, fetchRun, gateWays, laneWhy, leadOn, marksRound, outsideSpot, prep, prepSite, type Spot } from '../../src/client/brain/lure.js';
 import { Ground } from '../../src/client/brain/boatroute.js';
-import { corridor, isStand, lockOf, pathFor, reachCells, sameWay, stand, step, trapNear, withBlock, yardWay, type HopOpts, type YardGround } from '../../src/client/brain/villagerwalk.js';
+import { BOT_WALK, FIRST_WALK, corridor, isStand, lockOf, pathFor, reachCells, sameWay, stand, step, trapNear, withBlock, yardWay, type HopOpts, type YardGround } from '../../src/client/brain/villagerwalk.js';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -1533,6 +1533,135 @@ test('A6 an indoor candidate comes out by its door: no way by the model from ins
   t.true(said.some(x => /^ward 00000000 took it in/.test(x)), 'it came out and took it');
   t.true(r.gain === 1 || r.mark === 'same', r.text);
   invariants(t, p);
+});
+
+/** The candidate held where it stands (a snag: no stroll) until the first lure goes down: SURVEY finds it where it was put. */
+function holdTill(p: Pasture, c: Pos): void {
+  const holder = at(c.x, 75, c.z);
+  p.set(holder, 'stone');
+  p.snag(c, [holder]);
+  p.on.call.place = () => { p.set(holder, 'air'); return undefined; };
+}
+
+test('Nov 29 the second real trip: a candidate on open lawn at the village\'s far edge, 56 lead steps from where SURVEY leaves the bot by the bell (a hop\'s walk is 40): the first lure by the model beside it (the bot\'s walk to its cell from there reaches it), never "no cell for the bot to stand in", nor an open spot; it takes it', async (t) => {
+  const p = homestead({ candidates: 0, village: { bell: BELL, area: { ...AREA, x1: -800 } } });
+  const c = at(-768, 63, 2128);
+  p.villager({ at: c, mind: 'game', id: 210, bell: { ...BELL } });
+  holdTill(p, c);
+  await prepared(t, p);
+  const r = await trip(p);
+  const said = saidOf(p);
+  t.log(said.slice(0, 6).join('\n'));
+  // (the walk to the first lure's stand: from where SURVEY left the bot, by the bell, more than a hop's walk off)
+  const put = p.log.find(e => e.name === 'place'), to = [...p.walks].reverse().find(w => put && w.t <= put.t && w.careful);
+  t.true(!!to && cheb(to.from, BELL) <= 8 && cheb(to.from, c) > BOT_WALK && cheb(to.from, c) <= FIRST_WALK, `the bot from ${JSON.stringify(to?.from)}`);
+  t.true(said.some(x => /^first lure at \(-?\d+, 63, \d+\) \(spot 1 of 3\)$/.test(x)), said.join('\n'));
+  t.true(cheb(luresDown(p)[0], c) <= 1, `beside it: ${key(luresDown(p)[0])}`);
+  t.true(said.some(x => /^ward 00000000 took it in/.test(x)), 'it took it');
+  t.true(r.gain === 1 || r.mark === 'same', r.text);
+  invariants(t, p);
+});
+
+test('Nov 29 the second real trip: a candidate under a market roof that spans every cell within 24 of it (no spot by the model) whose corridor runs from its own cell: the open spot 12-32 off is sought on the gate\'s side, not round the corridor\'s start (the candidate\'s own cell: no cell is on its side); it comes out and takes it; a dry run plans the same spot', async (t) => {
+  const p = homestead({ candidates: 0 });
+  const c = at(-716, 63, 2128);
+  for (let x = c.x - 24; x <= c.x + 24; x++) for (let z = c.z - 24; z <= c.z + 24; z++) p.set(at(x, 66, z), 'oak_planks');
+  p.villager({ at: c, mind: 'game', id: 210, bell: { ...BELL } });
+  holdTill(p, c);
+  await prepared(t, p);
+  const r = await trip(p);
+  const said = saidOf(p);
+  t.false(said.some(x => /^no claim at the village/.test(x)), said.join('\n'));
+  t.true(said.some(x => /^first lure at .*an open spot: the game is the judge/.test(x)), said.join('\n'));
+  const l0 = luresDown(p)[0], gate = peekFetch(p.world).trip?.gate.outer ?? YARD_GATES.north;
+  const d = flat(l0, c);
+  t.true(d >= 12 && d <= 32 && cheb(l0, c) > 24, `the open spot ${key(l0)} ${d.toFixed(1)} off, out from under the roof`);
+  t.true(flat(l0, gate) < flat(c, gate), 'on the gate\'s side of it');
+  t.true(said.some(x => /^ward 00000000 took it in/.test(x)), 'it came out and took it');
+  t.true(r.gain === 1 || r.mark === 'same', r.text);
+  invariants(t, p);
+  // a dry run plans the same first lure
+  const q = homestead({ candidates: 0 });
+  for (let x = c.x - 24; x <= c.x + 24; x++) for (let z = c.z - 24; z <= c.z + 24; z++) q.set(at(x, 66, z), 'oak_planks');
+  q.villager({ at: c, mind: 'game', id: 210, bell: { ...BELL } });
+  holdTill(q, c);
+  fetchOf(q.world).dry = true;
+  await prepared(t, q);
+  t.regex((await trip(q)).text, /^dry run at/);
+  const lines = (q.dumps.find(x => x.name === 'fetch-dry')?.data as { lines?: string[] } | undefined)?.lines ?? [];
+  t.regex(lines[0] ?? '', /^first lure at \(-?\d+, 63, \d+\)$/, lines.join('\n'));
+});
+
+/**
+ * foreign.marks as Foreign.java answers it over the markers the scans saw (`marks`): those in the box, counted by kind,
+ * and `at` those whose name matches, the nearest the box's middle first, `max` of them (512 at most).
+ */
+function scansSaw(marks: readonly { at: Pos; name: string }[]) {
+  return (q: Record<string, unknown>) => {
+    const x1 = Math.min(Number(q.x1), Number(q.x2)), x2 = Math.max(Number(q.x1), Number(q.x2)), z1 = Math.min(Number(q.z1), Number(q.z2)), z2 = Math.max(Number(q.z1), Number(q.z2));
+    const inside = marks.filter(m => m.at.x >= x1 && m.at.x <= x2 && m.at.z >= z1 && m.at.z <= z2);
+    const kinds: Record<string, number> = {};
+    for (const m of inside) kinds[m.name] = (kinds[m.name] ?? 0) + 1;
+    const pat = q.match ? new RegExp(`^(?:${String(q.match)})$`) : undefined, mx = (x1 + x2) / 2, mz = (z1 + z2) / 2;
+    const hits = (pat ? inside.filter(m => pat.test(m.name)) : []).sort((a, b) => Math.hypot(a.at.x - mx, a.at.z - mz) - Math.hypot(b.at.x - mx, b.at.z - mz));
+    const max = Math.max(0, Math.min(512, Number(q.max ?? 64)));
+    return { dimension: 'overworld', kinds, ominous: {}, at: hits.slice(0, max).map(m => ({ ...m.at, name: m.name })), chunks: 1, of: 1 };
+  };
+}
+
+test('Nov 29 review: a candidate at a big village\'s outskirts, 30 off its middle, by two hay bales, the scans having seen 641 markers round the middle (a cellar\'s planks under the bell, out of the walks): the first lure keeps 3 off the bales (the marks read round the candidate, not the 512 nearest the area\'s middle, which reach 6 from it); it takes it', async (t) => {
+  const p = homestead({ candidates: 0 });
+  const c = at(-740, 63, 2150), hay = [at(-742, 63, 2150), at(-738, 63, 2150)];
+  for (const h of hay) p.set(h, 'hay_block[axis=y]');
+  const seen = [{ at: BELL, name: 'bell' }, ...hay.map(h => ({ at: h, name: 'hay_block' }))];
+  for (let x = BELL.x - 4; x < BELL.x + 4; x++) for (let z = BELL.z - 4; z < BELL.z + 4; z++) for (let y = 45; y < 55; y++) {
+    p.set(at(x, y, z), 'oak_planks');
+    seen.push({ at: at(x, y, z), name: 'oak_planks' });
+  }
+  const marks = scansSaw(seen);
+  p.on.call['foreign.marks'] = (q) => marks(q);
+  p.villager({ at: c, mind: 'game', id: 210, bell: { ...BELL } });
+  holdTill(p, c);
+  await prepared(t, p);
+  const r = await trip(p);
+  const said = saidOf(p);
+  t.log(said.slice(0, 6).join('\n'));
+  t.true(said.some(x => /^first lure at \(-?\d+, 63, \d+\) \(spot 1 of 3\)$/.test(x)), said.join('\n'));
+  const l0 = luresDown(p)[0], off = (a: Pos, b: Pos) => Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y), Math.abs(a.z - b.z));
+  t.true(!!l0 && hay.every(h => off(l0, h) > 3), `the first lure ${l0 ? key(l0) : '-'}, ${hay.map(h => l0 ? off(l0, h) : '-').join(' and ')} off the bales`);
+  t.true(cheb(l0, c) <= 6, `still by it: ${key(l0)}`);
+  t.true(said.some(x => /^ward 00000000 took it in/.test(x)), 'it took it');
+  t.true(r.gain === 1 || r.mark === 'same', r.text);
+  invariants(t, p);
+});
+
+test('marksRound: the marks round each candidate read whole (a box holding more than foreign.marks lists, 512, is read in quarters), no marker twice where two boxes meet; a failed call gives none from its box', async (t) => {
+  // a field of farmland and wheat 20 x 20 round the candidate: 800 markers in its box
+  const c = at(-700, 63, 2120), seen: { at: Pos; name: string }[] = [];
+  for (let x = c.x - 10; x < c.x + 10; x++) for (let z = c.z - 10; z < c.z + 10; z++) seen.push({ at: at(x, 62, z), name: 'farmland' }, { at: at(x, 63, z), name: 'wheat' });
+  const marks = scansSaw(seen), asked: Record<string, unknown>[] = [];
+  let fail: { x1: number } | undefined;
+  const ctx = {
+    call: <T>(m: string, q: Record<string, unknown> = {}) => {
+      asked.push(q);
+      return m === 'foreign.marks' && Number(q.x1) !== fail?.x1 ? Promise.resolve(marks(q) as T) : Promise.reject(new Error('timed out'));
+    }
+  };
+  const one = await marksRound(ctx, [{ x: c.x + 0.3, y: 63, z: c.z + 0.7 }]);
+  t.is(one.length, 800, 'every marker of the field');
+  t.true(asked.length > 1, `${asked.length} call(s)`);
+  t.true(asked.every(q => q.max === 512 && q.match === '.*'));
+  t.deepEqual(asked[0], { x1: c.x - 35, z1: c.z - 35, x2: c.x + 35, z2: c.z + 35, match: '.*', max: 512 });
+  // (a second candidate 40 east with a composter by it: its own box; the field once)
+  seen.push({ at: at(c.x + 50, 63, c.z), name: 'composter' });
+  const two = await marksRound(ctx, [c, at(c.x + 40, 63, c.z), { x: c.x + 0.9, y: 63, z: c.z + 0.1 }]);
+  t.is(two.length, 801);
+  t.is(new Set(two.map(key)).size, 801);
+  // (the first box's call fails: the second's marks alone)
+  fail = { x1: c.x - 35 };
+  const three = await marksRound(ctx, [c, at(c.x + 40, 63, c.z)]);
+  t.true(three.some(m => key(m) === key(at(c.x + 50, 63, c.z))));
+  t.is(three.length, seen.filter(m => m.at.x >= c.x + 5).length);
 });
 
 test('A8 two bells, two villages side by side: the candidates are the trip\'s village\'s only (the unemployed adults of the other, in sight, are not); its free job sites are the way\'s keep-offs', async (t) => {

@@ -10,7 +10,7 @@ import type { Pos, WorldMemory } from '../../src/client/brain/memory.js';
 import {
   REACH, fenceFaults, footprintFree, inLock, inSight, lockAt, lockFaults, lockOf, lockPlan, lockPlanOf, lockReady, reach, ringAt, ringPlan, ringPlanOf, ringReady, seesFace,
   sight, spanOf, withBlock, type Blocks, type LockPlan, type Placed, type RingPlan,
-  BOT_WALK, FIRST_PATH, GAME_PATH, HOP_MAX, HOP_MIN, HOP_PATH, RETRACE_DROP, REUSE_MS, RIVAL_R, STROLL_DOWN, TRAP_R, botStand, corridor, firstSpot, gateLane, hopSpot, isStand,
+  BOT_WALK, FIRST_PATH, FIRST_WALK, GAME_PATH, HOP_MAX, HOP_MIN, HOP_PATH, RETRACE_DROP, REUSE_MS, RIVAL_R, STROLL_DOWN, TRAP_R, botStand, corridor, firstSpot, gateLane, hopSpot, isStand,
   pathFor, reachCells, sameWay, stand, step, trapNear, wayText, yardWay, type HopOpts, type HopSpot, type NoWay, type Stand
 } from '../../src/client/brain/villagerwalk.js';
 import type { Zone } from '../../src/client/brain/courtesy.js';
@@ -1140,6 +1140,8 @@ const hopEast = (g: Ground, ward: Pos, o: Partial<HopOpts> = {}, toward = { x: 8
   hopSpot(g, ward, toward, { bot: { x: ward.x + 2, y: ward.y, z: ward.z + 2 }, ...o });
 const spotOf = (r: HopSpot | { why: string }): HopSpot => { if ('why' in r) throw new Error(r.why); return r; };
 const straightOf = (a: Pos, b: Pos) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+/** Chebyshev across the ground: how many rings off. */
+const chebOf = (a: Pos, b: Pos) => Math.max(Math.abs(a.x - b.x), Math.abs(a.z - b.z));
 
 test('hopSpot: about 22 on, 24 at most, 8 nearer at least; the ward\'s way to where it takes it, the bot beyond it', (t) => {
   const g = lawnOf(50, 9), ward = feet(2, 4);
@@ -1292,6 +1294,40 @@ test('the first lure keeps 3 off a village\'s marks, 1 where no cell has 3; neve
   const b = firstSpot(g, [feet(2, 10)], start, { bot: feet(4, 12), marks: dense }) as HopSpot;
   const near = Math.min(...dense.map(m => Math.max(Math.abs(m.x - b.block.x), Math.abs(m.z - b.block.z))));
   t.is(near, 2, 'a cell 2 off the nearest mark: none has 3');
+});
+
+test('the first lure for a candidate far from where SURVEY left the bot (Nov 29): the bot\'s walk to its cell by the lure reaches FIRST_WALK steps, not a hop\'s BOT_WALK (it comes from by the bell, not from by a lure); the spot by the model beside the candidate, never an open spot; past FIRST_WALK there is none', (t) => {
+  // (the corridor's start is the candidate's own cell, as the run passes it; home far off on the bot's side)
+  const g = lawnOf(200, 21), c = feet(150, 10), homeward = { x: -200, z: 10 }, bot = feet(80, 10);
+  const one = firstSpot(g, [c], c, { bot, homeward, retrace: true });
+  t.false('why' in one, 'why' in one ? one.why : '');
+  if ('why' in one) return;
+  t.falsy(one.open, 'by the model, not an open spot');
+  t.deepEqual(one.from, c);
+  t.true(chebOf(one.block, c) <= 1, `beside it: ${JSON.stringify(one.block)}`);
+  t.true(chebOf(one.botStand, one.block) >= 2 && chebOf(one.botStand, one.block) <= 3);
+  t.true(seesFace(withBlock(g, one.block, 'fletching_table'), one.botStand, one.block));
+  const walk = pathFor(g, bot, one.botStand, 'lead', { limits: false });
+  t.true(walk.ok && walk.len > BOT_WALK && walk.len <= FIRST_WALK, `the bot's walk there: ${walk.ok ? walk.len : wayText(walk)}`);
+  // (further than FIRST_WALK from the bot even the open spots 12-32 off on its side are out of its walk)
+  t.true('why' in firstSpot(g, [c], c, { bot: feet(150 - FIRST_WALK - 40, 10), homeward, retrace: true }));
+});
+
+test('the first lure where every spot by the candidate is refused and its corridor runs from its own cell (Nov 29): the open spot 12-32 off on the home side is on the side of `homeward` (the gate), not of `start`, the candidate\'s own cell, of which no cell is on its side', (t) => {
+  // a market roof 3 over the lawn on every cell within 24 of the candidate: "oak_planks over it" for each spot
+  const g = lawnOf(90, 61), c = feet(30, 30), bot = feet(34, 32);
+  for (let x = 6; x <= 54; x++) for (let z = 6; z <= 54; z++) g.set(x, Y0 + 4, z, 'oak_planks');
+  t.true(isStand(stand(g, c.x, c.y, c.z, 'lead')), 'it stands and walks out under the roof');
+  t.true(pathFor(g, c, feet(80, 30), 'lead', { limits: false }).ok);
+  const before = firstSpot(g, [c], c, { bot, retrace: true });
+  t.regex('why' in before ? before.why : '', /oak_planks over it at 67; no open spot 12-32 from \(30, 64, 30\) either/, 'measured from the candidate\'s own cell no cell is on its side');
+  const open = firstSpot(g, [c], c, { bot, retrace: true, homeward: { x: 200, z: 30 } });
+  t.false('why' in open, 'why' in open ? open.why : '');
+  if ('why' in open) return;
+  t.true(open.open);
+  const d = Math.hypot(open.block.x - c.x, open.block.z - c.z);
+  t.true(d >= 12 && d <= 32 && open.block.x > 54, `${JSON.stringify(open.block)}, ${d.toFixed(1)} off, east of the roof`);
+  t.is(g.state(open.block.x, Y0 + 4, open.block.z), 'air', 'nothing over it');
 });
 
 /**
@@ -1501,6 +1537,58 @@ test('the west village as read (Nov 23): a lead way to L0 from every candidate, 
     bot = h.botStand;
   }
   t.true(ward.x > -650, `two hops took it from x ${L0.x} to ${ward.x}`);
+});
+
+/**
+ * The second real lure trip's dump (Nov 29 04:56Z, fetch-first on the server the bot runs on): the band SURVEY read
+ * round the west village (its area, y0 55, height 38) and its one candidate as looked at. It went down by no first
+ * lure: "(-734, 64, 2308): no cell for the bot to stand in, see it from and walk to; no open spot 12-32 from (-735, 64,
+ * 2308) either". Only that machine has it: elsewhere the test on it is skipped.
+ */
+const FIRST_DUMP = path.join(os.homedir(), '.minecraft-mcp-server', 'fetch-debug', '2026-11-29T04-56-55-452Z-fetch-first.json');
+const onFirstDump = fs.existsSync(FIRST_DUMP) ? test : test.skip;
+
+onFirstDump('firstSpot on the second real trip\'s ground (Nov 29 dump): the candidate (-735, 64, 2308) stands on open grass by the lake, out of every house, 51-60 lead steps from where SURVEY left the bot by the bell (-693, 69, 2262), past a hop\'s BOT_WALK: with the bot\'s walk to the first lure FIRST_WALK the lure goes beside it by the model; and with no spot by it the open one 12-32 off lies on the south gate\'s side, not on the side of the corridor\'s start, its own cell', (t) => {
+  const d = JSON.parse(fs.readFileSync(FIRST_DUMP, 'utf8')) as { candidates: { at: Pos }[]; why: string; ground: Parameters<typeof Ground.fromDump>[0] };
+  const g = Ground.fromDump(d.ground), area = { x1: -760, z1: 2204, x2: -628, z2: 2326 }, gate = { x: -549, y: 63, z: 2217 };
+  t.regex(d.why, /^no first lure: \(-734, 64, 2308\): no cell for the bot to stand in, see it from and walk to; no open spot 12-32 from \(-735, 64, 2308\) either$/);
+  const at = d.candidates[0].at, c = { x: Math.floor(at.x), y: Math.floor(at.y), z: Math.floor(at.z) };
+  t.deepEqual(c, { x: -735, y: 64, z: 2308 });
+  // open grass, the sky over it, no village block (a house's, a path, a light, a job site) within 7: its path is 8 off
+  t.is(g.state(c.x, c.y - 1, c.z), 'grass_block[snowy=false]');
+  for (let y = c.y; y < g.y0 + g.height; y++) t.is(g.state(c.x, y, c.z), 'air', `air at ${y}`);
+  const built = /(_planks|_log|_stairs|_slab|_fence|_door|_bed|glass|torch|lantern|cobblestone|dirt_path|farmland|bell|composter|lectern|barrel|smoker|table)(\[|$)/;
+  for (let x = c.x - 7; x <= c.x + 7; x++) for (let z = c.z - 7; z <= c.z + 7; z++) for (let y = 60; y < 72; y++) t.false(built.test(g.state(x, y, z) ?? ''), `a village block at ${x}, ${y}, ${z}`);
+  t.is(g.state(-730, 63, 2300), 'dirt_path');
+  // the corridor home runs from its own cell: the run's `start`
+  const way = corridor(g, c, gate, { home: area, retrace: true });
+  t.true(way.ok, way.ok ? '' : way.text);
+  if (!way.ok) return;
+  t.deepEqual(way.cells[0], c);
+  // (where SURVEY left the bot: the walk out's last stop within 8 of the bell, on its way in from the south gate)
+  for (const bot of [{ x: -686, y: 69, z: 2259 }, { x: -693, y: 68, z: 2268 }, { x: -700, y: 68, z: 2262 }]) {
+    t.true(Math.hypot(bot.x - -693, bot.z - 2262) <= 8);
+    const steps = pathFor(g, bot, c, 'lead', { limits: false });
+    t.true(steps.ok && steps.len > BOT_WALK && steps.len <= FIRST_WALK, `${JSON.stringify(bot)}: ${steps.ok ? steps.len : wayText(steps)} lead steps to the candidate`);
+    const o = { bot, home: area, retrace: true, homeward: gate };
+    const first = firstSpot(g, [c], way.cells[0], o);
+    t.false('why' in first, 'why' in first ? first.why : '');
+    if ('why' in first) continue;
+    t.falsy(first.open, 'by the model');
+    t.true(chebOf(first.block, c) <= 1, `beside it: ${JSON.stringify(first.block)}`);
+    t.true(first.path.length - 1 <= FIRST_PATH);
+    t.true(seesFace(withBlock(g, first.block, 'fletching_table'), first.botStand, first.block));
+    t.is(trapNear(withBlock(g, first.block, 'fletching_table'), first.block), undefined);
+    // (no spot by it: `path` 0, the flood from it of no cells) the open spot on the gate's side
+    const open = firstSpot(g, [c], way.cells[0], { ...o, path: 0 });
+    t.false('why' in open, 'why' in open ? open.why : '');
+    if ('why' in open) continue;
+    t.true(open.open);
+    const off = Math.hypot(open.block.x - c.x, open.block.z - c.z);
+    t.true(off >= 12 && off <= 32, `${JSON.stringify(open.block)} ${off.toFixed(1)} off`);
+    t.true(Math.hypot(open.block.x - gate.x, open.block.z - gate.z) < Math.hypot(c.x - gate.x, c.z - gate.z), 'nearer the gate than the candidate');
+    t.regex((firstSpot(g, [c], way.cells[0], { ...o, path: 0, homeward: undefined }) as { why: string }).why, /no open spot 12-32 from \(-735, 64, 2308\) either$/, 'measured from the corridor\'s start, its own cell: none');
+  }
 });
 
 // ------------------------------------------------------------------------------------------------ the yard's fence read as blocks (R5)
