@@ -8,7 +8,8 @@ import { registerBrainTools } from '../../src/client/brain/brain-tools.js';
 import { TRIP_URGENCY, pick, workGoals, type WorkTask } from '../../src/client/brain/work.js';
 import { DAWN_URGENCY, LURE_BUDGET, dryNext, fitsMorning, lookNeedMs, lookPlan, lureNeed, lureSite, lureState, noteVerdict, prepStayIn, rungClock, tooFarFor, villagersTask } from '../../src/client/brain/villagemove.js';
 import {
-  FETCH_WAIT, FETCH_WAIT_MAX, JUDGE_V, WAIT_AGAIN, WAIT_MAX, fetchWait, freshFree, judgeVillage, lureOn, lureWaitHolds, noteSeen, peekVillages, siteOpen, unseenDays, unseenWait, villagersLine, waitAgain, wholeLook,
+  FETCH_WAIT, FETCH_WAIT_MAX, JUDGE_V, WAIT_AGAIN, WAIT_MAX, fetchWait, freshFree, judgeVillage, lureOn, lureWaitHolds, noteSeen, partHolds, peekVillages, siteOpen, unseenDays, unseenWait, villagersLine, waitAgain,
+  wholeFree, wholeLook,
   type Seen, type Verdict, type VillageLook, type VillageSite
 } from '../../src/client/brain/village.js';
 import { GAME_DAY, fetchLine, fetchOf, floorOk, need, peekFetch, startNeed, type FetchMemory, type Trip, type Ward } from '../../src/client/brain/fetch.js';
@@ -507,6 +508,175 @@ test('LIVE Nov 28: the word brain.json holds (the west village\'s "not all of it
   t.like(pick(villagersTask, look(23_600, { now: deploy }), w), { variant: LOOK_ID });
   // (the boat's rule would have held it to 02:07Z)
   t.false(siteOpen(west, HOME, deploy, { on: false }));
+});
+
+// ------------------------------------------------------------------------------------------------ a part look under a whole look's free word
+
+/**
+ * A look round the west village that saw `chunks` of its `of` (Nov 29: 120 of 121, 129 of 132): its bell, the four
+ * beds at the corners of its area, its seven villagers by the bell (three unemployed), nothing of anyone's, the spawn far.
+ */
+const partLook = (chunks: number, of: number, over: Partial<VillageLook> = {}): VillageLook => ({
+  bells: [{ ...WEST }], beds: WEST_MARKS.slice(1).map(b => ({ x: b.x, y: b.y, z: b.z })), jobs: [],
+  seen: [0, 1, 2, 3, 4, 5, 6].map(i => ({ id: 300 + i, name: 'villager', position: { x: WEST.x + 3 + 2 * i, y: 69, z: WEST.z - 4 + i }, profession: i < 3 ? 'none' : 'farmer', level: 1 })),
+  penned: new Set(), kinds: {}, looked: { chunks, of }, zones: [], players: [], spawn: { x: 0, z: 0 }, ...over
+});
+
+test('LIVE Nov 29 (05:09Z 120 of 121 chunks, 06:46Z 129 of 132): under the lure a look that saw only part of the village leaves the free word of its whole look standing (Nov 28 23:07Z, 121 of 121), its area and its count for the floor with it; the look noted beside it; freshFree still, PREP\'s state still prep', (t) => {
+  const w = world({ fetch: lureRecord() });
+  const site = w.villages!.sites[0];
+  const word = structuredClone(site.judged), area = structuredClone(site.area), whole = structuredClone(site.whole);
+  t.true(wholeFree(site, T0), 'a whole look\'s free word: its count of the same look');
+  for (const [chunks, of, at] of [[120, 121, T0 - 50 * MINUTE], [129, 132, T0 - 20 * MINUTE]]) {
+    const look = partLook(chunks, of);
+    const v = judgeVillage(look);
+    t.like(v, { kind: 'wait', why: `not all of it seen yet (${chunks} of ${of} chunks)`, unseen: true });
+    noteVerdict(w, site, look, v, at);
+  }
+  const kept = peekVillages(w).sites[0];
+  t.is(peekVillages(w).sites.length, 1);
+  t.deepEqual(kept.judged, word, 'the free word stands');
+  t.deepEqual(kept.area, area, 'its area too (the part looks drew 140 x 122)');
+  t.deepEqual(kept.whole, whole, 'and the floor\'s count');
+  // (with the ground they judged on: the whole look's area joined to theirs, the beds at its corners and 24 round)
+  t.deepEqual(kept.partial, { at: T0 - 20 * MINUTE, chunks: 129, of: 132, n: 2, area: { x1: -773, z1: 2204, x2: -634, z2: 2325 } }, 'the part looks noted, two in a row');
+  t.truthy(freshFree(kept, T0));
+  t.like(lureState(w, kept, look(7000), HOME), { kind: 'prep' });
+  t.like(lureSite(look(7000), w), { variant: 'village -693,2262' }, 'PREP prepares tomorrow\'s trip on it');
+  t.false(ids(look(1000), w).includes(LOOK_ID), 'no look wanted: the searches go on');
+  // the next word written drops the note: a whole look's
+  noteVerdict(w, kept, partLook(132, 132), judgeVillage(partLook(132, 132)), T0);
+  t.is(peekVillages(w).sites[0].partial, undefined);
+  t.like(peekVillages(w).sites[0].whole, { at: T0, villagers: 7, takes: 0 });
+  // with `method` absent the boat's rule is as it was: the wait written
+  const plain = world({ sites: [freeSite(WEST)] });
+  noteVerdict(plain, plain.villages!.sites[0], partLook(129, 132), judgeVillage(partLook(129, 132)), T0);
+  t.like(peekVillages(plain).sites[0].judged, { kind: 'wait', why: 'not all of it seen yet (129 of 132 chunks)' });
+});
+
+test.serial('LIVE Nov 29 05:07Z, the rung\'s look: set out for a site of the west village\'s villagers 70 from its bell (outside the area its whole look drew), it saw part of the village; the whole look\'s word stands, said ("seen ... of 132; the whole look of ... stands"), that site folded into the village\'s, no dry mark; PREP\'s next', async (t) => {
+  // the area the whole look drew (121 chunks), and the site of its villagers outside it
+  const L = westLook({ tod: 23_600, pace: 3, site: { ...freeSite(WEST), area: { x1: -760, z1: 2202, x2: -636, z2: 2325 } } });
+  L.w.villages!.sites.push({ x: -763, y: 70, z: 2255, villagers: 1, seenAt: T0 - 30 * MINUTE });
+  const word = structuredClone(L.site.judged), area = structuredClone(L.site.area), whole = structuredClone(L.site.whole);
+  const id = 'look:village -763,2255';
+  t.deepEqual(ids(look(23_600), L.w), [id, ...SEARCHES], 'the site of its villagers wants a look (no word of its own)');
+  const text = await L.goal.run(L.ctx);
+  t.regex(text, /^\[look:village -763,2255\] looked at the village at \(-693, 69, 2262\): seen (\d+) of 132; the whole look of Nov 25 15:00Z stands \(free: 7 villagers, 3 unemployed adult\(s\) to take\); for a trip: ready to prepare; back home$/);
+  const sites = peekVillages(L.w).sites;
+  t.is(sites.length, 1, 'one village, one site');
+  t.deepEqual(sites[0].judged, word);
+  t.deepEqual(sites[0].area, area);
+  t.deepEqual(sites[0].whole, whole);
+  t.like(sites[0].partial, { of: 132, n: 1 });
+  t.is(L.w.work?.dry[`villagers:${id}`], undefined, 'no dry mark');
+  t.is(peekFetch(L.w).why?.look, undefined, 'nothing in the way of a trip to count');
+  t.like(lureState(L.w, sites[0], look(7000, { now: L.clk.now }), HOME), { kind: 'prep' });
+});
+
+test('a part look 73 h after the whole look writes its wait as before (the free word too old to stand); at 71 h 50 min it stands, and a look the trip still wants (the word too old by its 9000) is held to the next morning, not walked out to again that day', (t) => {
+  const part = () => partLook(129, 132);
+  const w73 = world({ fetch: lureRecord(), sites: [freeSite(WEST, { ago: 73 * HOUR, whole: { ago: 73 * HOUR, villagers: 7 } })] });
+  noteVerdict(w73, w73.villages!.sites[0], part(), judgeVillage(part()), T0);
+  const s73 = peekVillages(w73).sites[0];
+  t.like(s73.judged, { kind: 'wait', why: 'not all of it seen yet (129 of 132 chunks)', unseen: true, n: 1 });
+  t.is(s73.partial, undefined);
+  t.falsy(freshFree(s73, T0));
+  t.like(s73.whole, { villagers: 7 }, 'the count kept, as ever');
+  // a free word with no count of its own whole look (none for the floor: a look first all the same): the wait written
+  const bare = world({ fetch: lureRecord(), sites: [freeSite(WEST, { whole: null })] });
+  noteVerdict(bare, bare.villages!.sites[0], part(), judgeVillage(part()), T0);
+  t.like(peekVillages(bare).sites[0].judged, { kind: 'wait', unseen: true });
+  // 71 h 50 min: it stands
+  const ago = 72 * HOUR - 10 * MINUTE;
+  const w = world({ fetch: lureRecord(), sites: [freeSite(WEST, { ago, whole: { ago, villagers: 7 } })] });
+  noteVerdict(w, w.villages!.sites[0], part(), judgeVillage(part()), T0);
+  const site = peekVillages(w).sites[0];
+  t.like(site.judged, { kind: 'free', at: T0 - ago });
+  t.deepEqual(site.partial, { at: T0, chunks: 129, of: 132, n: 1, area: { x1: -773, z1: 2204, x2: -634, z2: 2325 } });
+  // (over 72 h old by tomorrow's 9000: the trip wants a whole look first, but not again the same day)
+  t.like(lureState(w, site, look(7000), HOME), { kind: 'look' });
+  t.true(partHolds(site, T0, 7000));
+  t.false(ids(look(7000), w).includes(LOOK_ID));
+  const next = look(23_600, { now: morning(T0, 7000) + 5000 });
+  t.false(partHolds(site, next.now, next.timeOfDay));
+  t.deepEqual(ids(next, w), [LOOK_ID, ...SEARCHES], 'the next day\'s start: looked at again');
+});
+
+test('a part look that finds something that changes the word still writes it: someone\'s (two villagers used: a setup in use) over the free word; another build, a player\'s marks, a player seen since, illagers, fewer than 5 villagers, the bell gone, an outpost: its wait as before; what the whole look noted already, its numbers aside, and nothing new: the free word stands', (t) => {
+  const named = (l: VillageLook): VillageLook => ({ ...l, seen: l.seen.map((e, i) => (i < 2 ? { ...e, named: true, customName: `Bob${i}` } : e)) });
+  const after = (l: VillageLook, site = freeSite(WEST)) => {
+    const w = world({ fetch: lureRecord(), sites: [site] });
+    noteVerdict(w, w.villages!.sites[0], l, judgeVillage(l), T0);
+    return peekVillages(w).sites[0];
+  };
+  const base = partLook(129, 132);
+  // someone's: written over the free word, for good
+  const theirs = after(named(base));
+  t.like(theirs.judged, { kind: 'theirs', rule: 'villager', v: JUDGE_V });
+  t.regex(theirs.judged!.why, /^2 villagers used by a player: /);
+  t.falsy(freshFree(theirs, T0));
+  t.false(siteOpen(theirs, HOME, T0, 'lure'));
+  // what changes the word else: the look's own wait, as before the rule
+  const barn = { x1: WEST.x - 30, y1: 64, z1: WEST.z + 45, x2: WEST.x - 20, y2: 72, z2: WEST.z + 55, markers: 40, surface: true, sample: 'cobblestone', all: { cobblestone: 30, chest: 2 } };
+  const outpost = { x1: WEST.x + 60, y1: 64, z1: WEST.z - 10, x2: WEST.x + 70, y2: 90, z2: WEST.z, markers: 42, surface: true, sample: 'dark_oak_planks', all: { dark_oak_planks: 40, white_wall_banner: 2 }, ominous: 2 };
+  const changes: [string, VillageLook][] = [
+    ['another build', { ...base, zones: [barn] }],
+    ['a player\'s marks', { ...base, kinds: { oak_sign: 1 } }],
+    ['a player seen since', { ...base, players: [{ x: WEST.x + 10, z: WEST.z, at: T0 - MINUTE }] }],
+    ['illagers', { ...base, seen: [...base.seen, { id: 900, name: 'pillager', position: { x: WEST.x + 20, y: 69, z: WEST.z } }] }],
+    ['fewer than 5 villagers', { ...base, seen: base.seen.slice(0, 4) }],
+    ['the bell gone', { ...base, bells: [] }],
+    ['a bell elsewhere, its own gone', { ...base, bells: [{ x: WEST.x + 30, y: 69, z: WEST.z }] }],
+    ['an outpost by it', { ...base, zones: [outpost] }]
+  ];
+  for (const [what, l] of changes) {
+    const s2 = after(l);
+    t.like(s2.judged, { kind: 'wait', unseen: true }, what);
+    t.falsy(freshFree(s2, T0), what);
+    t.is(s2.partial, undefined, what);
+  }
+  // nothing new: it stands; a player the whole look saw (its word says so) seen as before, the same
+  t.like(after(base).judged, { kind: 'free' });
+  const seenBefore = { ...freeSite(WEST), judged: { ...freeSite(WEST).judged!, why: '7 villagers, 3 unemployed adult(s) to take; noted: a player was seen 0 from it, at (-683, 2262) (14:30)' } };
+  const s3 = after({ ...base, players: [{ x: WEST.x + 10, z: WEST.z, at: T0 - 90 * MINUTE }] }, seenBefore);
+  t.like(s3.judged, { kind: 'free', why: seenBefore.judged.why });
+  t.like(s3.partial, { chunks: 129, of: 132 });
+});
+
+test('a part look that counts fewer villagers in the whole look\'s area than that look did, less the takes since, writes its wait as before: counted 7 whole and 5 now (the floor\'s count gives 3 takes, the newer 1), a whole look counts them again first; with 2 taken since, 5 seen, the word stands', (t) => {
+  const base = partLook(129, 132), five = { ...base, seen: base.seen.slice(0, 5) };
+  const after = (site: VillageSite) => {
+    const w = world({ fetch: lureRecord(), sites: [site] });
+    noteVerdict(w, w.villages!.sites[0], five, judgeVillage(five), T0);
+    return { w, site: peekVillages(w).sites[0] };
+  };
+  const seven = after(freeSite(WEST));
+  t.like(seven.site.judged, { kind: 'wait', why: 'not all of it seen yet (129 of 132 chunks)', unseen: true, n: 1 });
+  t.is(seven.site.partial, undefined);
+  t.falsy(freshFree(seven.site, T0));
+  t.like(seven.site.whole, { villagers: 7, takes: 0 }, 'the count kept, as ever');
+  t.like(lureState(seven.w, seven.site, look(7000), HOME), { kind: 'look' });
+  t.like(lureSite(look(7000), seven.w), { why: 'no village known open to a trip (the searches go on)' }, 'no trip prepared on the 7');
+  // (2 taken since the whole look's 7: 5 left, as many as this look saw)
+  const taken = after(freeSite(WEST, { whole: { ago: HOUR, villagers: 7, takes: 2 } }));
+  t.like(taken.site.judged, { kind: 'free', at: T0 - HOUR });
+  t.like(taken.site.partial, { at: T0, chunks: 129, of: 132, n: 1 });
+  t.like(floorOk(taken.site, T0), { ok: true, left: 1 });
+});
+
+test('LIVE Nov 29 05:07Z on: a villager seen at the village\'s edge after a part look left its whole look\'s word standing (x -765, outside the area that look drew, 72 from the bell) is this village, not a site of its own looked at again the same day', (t) => {
+  // (the area the whole look drew, 121 chunks)
+  const w = world({ fetch: lureRecord(), sites: [{ ...freeSite(WEST), area: { x1: -760, z1: 2202, x2: -636, z2: 2325 } }] });
+  noteVerdict(w, w.villages!.sites[0], partLook(129, 132), judgeVillage(partLook(129, 132)), T0 - 10 * MINUTE);
+  t.like(peekVillages(w).sites[0], { judged: { kind: 'free' }, area: { x1: -760, z1: 2202, x2: -636, z2: 2325 }, partial: { n: 1 } });
+  // (a look round on the walk home: world.entities)
+  t.true(noteSeen(w, [{ id: 400, name: 'villager', position: { x: -765, y: 70, z: 2256 }, profession: 'none' }], T0));
+  const sites = peekVillages(w).sites;
+  t.is(sites.length, 1, 'one village, one site');
+  t.like(sites[0], { x: WEST.x, z: WEST.z, judged: { kind: 'free' } });
+  t.deepEqual(ids(look(1000), w), SEARCHES, 'no look offered that day: the searches go on');
+  t.like(lureSite(look(7000), w), { variant: 'village -693,2262' }, 'PREP\'s, on the whole look\'s word');
 });
 
 test('A9: a village past one morning\'s reach is neither brought from nor looked at; the line says it needs the relay, and that no usable village is known (A2)', (t) => {

@@ -13,7 +13,10 @@ import {
   villagersLine, villagesOf, type LookZone, type Seen, type VillageLook, type VillageSite
 } from '../../src/client/brain/village.js';
 import { GAME_DAY } from '../../src/client/brain/fetch.js';
-import { BOAT_PACE, DAY_MS, MOVE_BUDGET, VIEWPOINT_MS, closeUpGoal, homeMs, lastRailPlan, lookNeedMs, lookPlan, lookShort, moveNeedMs, searchNeedMs, tooFarFrom, tooFarWord, viewpointsFrom, villagersTask } from '../../src/client/brain/villagemove.js';
+import {
+  BOAT_PACE, DAY_MS, MOVE_BUDGET, VIEWPOINTS, VIEWPOINT_MS, chunksOf, closeUpGoal, homeMs, lastRailPlan, lookNeedMs, lookPlan, lookShort, lookVillage, moveNeedMs, scansChunk, searchNeedMs, tooFarFrom, tooFarWord,
+  viewpointsFrom, villagersTask, type ChunkAt
+} from '../../src/client/brain/villagemove.js';
 import { railsText } from '../../src/client/brain/railroute.js';
 import { peekLine, railsHomeLine, railsTask, type RailLine } from '../../src/client/brain/railshome.js';
 import { pick, workGoals } from '../../src/client/brain/work.js';
@@ -1306,13 +1309,16 @@ test('the rails\' dry run round what blocks the line home by the village, outsid
 const mod = path.join(process.cwd(), 'client-mod', 'src', 'claudebridge');
 const java = (f: string): string => fs.readFileSync(path.join(mod, f), 'utf8');
 
-test('the bridge\'s foreign.marks: registered, every chunk the scans look at counted (a chunk with no marker too), forgotten with the rest on foreign.clear', (t) => {
+test('the bridge\'s foreign.marks: registered, every chunk the scans look at counted (a chunk with no marker too) and those of the box not looked at named (`unseen`, Nov 29: the look walks toward them), forgotten with the rest on foreign.clear', (t) => {
   const src = java('Foreign.java');
   t.true(src.includes('s.register("foreign.marks"'));
   t.regex(src, /if \(ch == null\) continue;\n\s+dim\.looked\.add\(/);
   t.regex(src, /e\.getValue\(\)\.byChunk\.clear\(\);\n\s+e\.getValue\(\)\.looked\.clear\(\);/);
   const marks = src.slice(src.indexOf('s.register("foreign.marks"'), src.indexOf('s.register("foreign.at"'));
-  t.regex(marks, /return obj\("dimension", which, "kinds", k, "ominous", om, "at", at, "chunks", looked, "of", of\);/);
+  t.regex(marks, /return obj\("dimension", which, "kinds", k, "ominous", om, "at", at, "chunks", looked, "of", of, "unseen", unseen\);/);
+  // (each chunk of the box not in the scans' record, as its x and z: the brain's viewpointsFrom reads them so)
+  t.regex(marks, /if \(dim\.looked\.contains\(key\)\) looked\+\+;\n\s+else if \(unseen\.size\(\) < UNSEEN_MAX\) \{ JsonArray ch = new JsonArray\(\); ch\.add\(cx\); ch\.add\(cz\); unseen\.add\(ch\); \}/);
+  t.regex(src, /private static final int UNSEEN_MAX = 512;/);
   // the ominous banners (a pillager outpost's) told apart as each chunk is scanned, and said by kind and on each banner listed
   t.regex(src, /marks\.add\(new Mark\(at, st\.getBlock\(\), skyBeside\(level, at, side\), ominousAt\(level, at, st\)\)\);/);
   t.regex(marks, /if \(m\.ominous\(\)\) ominous\.merge\(n, 1, Integer::sum\);/);
@@ -2700,13 +2706,17 @@ test('D1 fix: an ominous banner by a village is the judge\'s, not an outpost to 
   t.like(w3.work!.dry['villagers:village -693,2262'], { n: 2 }, 'the wait 40 minutes now, not 20 again');
 });
 
-test('LIVE Nov 28: a whole look\'s plan walks the corners lookVillage walks (its box\'s, 40 in, the farthest from where it has looked first, up to four); the west village four, its need the most its walks ask; a small village none, its need as before', (t) => {
+test('LIVE Nov 28: a whole look\'s plan walks the viewpoints lookVillage walks (its box\'s corners, 40 in, the farthest from where it has looked first, up to four); the west village four, its need the most its walks ask; a small village none, its need as before', (t) => {
   // the west village as the judge last saw it (140 x 122), and the markers' 16 round it: 172 x 154, 12 x 11 = 132 chunks
   const west: VillageSite = { x: -693, y: 69, z: 2262, seenAt: T0, area: { x1: -773, z1: 2204, x2: -634, z2: 2325 } };
   const box = { x1: -789, z1: 2188, x2: -618, z2: 2341 };
   const corners = [{ x: -749, z: 2301 }, { x: -749, z: 2228 }, { x: -658, z: 2301 }, { x: -658, z: 2228 }];
-  t.deepEqual(viewpointsFrom(box, [{ x: -693, z: 2262 }]).map(v => v.c), [corners[0], corners[1], corners[2], corners[3]]);
-  t.deepEqual(viewpointsFrom(box, [{ x: -693, z: 2262 }, corners[0]]).map(v => v.c), [corners[1], corners[2], corners[3]]);
+  // (each next one the farthest of those that would see some of what is unseen: the four corners, in this order)
+  t.deepEqual(viewpointsFrom(box, [{ x: -693, z: 2262 }])[0].c, corners[0]);
+  t.deepEqual(viewpointsFrom(box, [{ x: -693, z: 2262 }, corners[0]])[0].c, corners[1]);
+  t.deepEqual(viewpointsFrom(box, [{ x: -693, z: 2262 }, ...corners.slice(0, 2)])[0].c, corners[2]);
+  t.deepEqual(viewpointsFrom(box, [{ x: -693, z: 2262 }, ...corners.slice(0, 3)])[0].c, corners[3]);
+  t.deepEqual(viewpointsFrom(box, [{ x: -693, z: 2262 }, ...corners]), [], 'all of it seen from those five');
   const plan = lookPlan(west, HOME);
   t.deepEqual(plan.viewpoints, corners, 'each corner in the order lookVillage takes them (viewpointsFrom, one function)');
   // the most of its asks is the fourth walk's: out 164 (55 s), the scans 60 s, the first three walks 258 (86 s), the
@@ -2727,6 +2737,94 @@ test('LIVE Nov 28: a whole look\'s plan walks the corners lookVillage walks (its
   const huge: VillageSite = { x: -693, y: 69, z: 2262, seenAt: T0, area: { x1: -893, z1: 2062, x2: -493, z2: 2462 } };
   t.is(lookPlan(huge, { x: -693, z: 1900 }).viewpoints.length, 4);
   t.regex(lookShort(huge, { x: -693, z: 1500 }, DAY_MS) ?? '', /needs \d+ s \(4 viewpoints round it\), 560 s in hand: more than a whole day holds \(560 s\)$/);
+});
+
+/** The west village's box as the judge last saw it live (Nov 28: its area 140 x 122 and the markers' 16 round it), 12 x 11 = 132 chunks. */
+const WEST_BOX = { x1: -789, z1: 2188, x2: -618, z2: 2341 };
+/** A look's walk as lookVillage takes it (pure): from `start`, each next viewpoint the first viewpointsFrom gives, up to VIEWPOINTS; `unseen` the bridge's chunks unseen after each stand (none: an older jar). */
+function walkRound(box: typeof WEST_BOX, start: { x: number; z: number }, unseen?: (stood: { x: number; z: number }[]) => ChunkAt[]): { x: number; z: number }[] {
+  const stood = [start];
+  while (stood.length <= VIEWPOINTS) {
+    const next = viewpointsFrom(box, stood, unseen?.(stood))[0]?.c;
+    if (!next) break;
+    stood.push(next);
+  }
+  return stood;
+}
+
+test('Nov 29: a look\'s viewpoints aim at the part of the box not seen yet (the corners and edge-middles 40 in, and the middle of what is unseen): begun by a corner of the west village\'s 132 chunks, the four corners left its edge short; now four walks see it all, and lookPlan reckons the same walk; the chunks the bridge names unseen, at their middle', (t) => {
+  const all = chunksOf(WEST_BOX);
+  t.is(all.length, 132);
+  const seenFrom = (ps: { x: number; z: number }[]) => all.filter(c => ps.some(p => scansChunk(p, c))).length;
+  // begun 25 from its north-west corner's viewpoint (from a site of its villagers there, as on Nov 29 05:07Z)
+  const start = { x: -730, z: 2285 };
+  // the rule before: the four corners 40 in, each walked to only 40 or more from every place looked from, the farthest first
+  const corners = [{ x: -749, z: 2228 }, { x: -658, z: 2228 }, { x: -749, z: 2301 }, { x: -658, z: 2301 }];
+  const before = [start];
+  for (;;) {
+    const next = corners.map(c => ({ c, d: Math.min(...before.map(v => horiz(v, c))) })).sort((a, b) => b.d - a.d).filter(x => x.d >= 40)[0];
+    if (!next || before.length > VIEWPOINTS) break;
+    before.push(next.c);
+  }
+  t.is(before.length - 1, 3, 'the corner by where it began never walked to');
+  t.is(seenFrom(before), 124, 'its edge chunks there unseen for good');
+  // now: every chunk seen, in four walks at most
+  const stood = walkRound(WEST_BOX, start);
+  t.true(stood.length - 1 <= VIEWPOINTS, JSON.stringify(stood));
+  t.is(seenFrom(stood), 132, JSON.stringify(stood));
+  t.true(stood.slice(1).some(p => horiz(p, { x: -749, z: 2301 }) <= 8), 'to the corner by where it began too');
+  // lookPlan reckons the same walk, from the site's middle
+  const site: VillageSite = { x: start.x, y: 69, z: start.z, seenAt: T0, area: { x1: -773, z1: 2204, x2: -634, z2: 2325 } };
+  t.deepEqual(lookPlan(site, HOME).viewpoints, stood.slice(1));
+  // the bridge names the chunks unseen (a jar since Nov 29): the three of its west column the look had not seen are
+  // taken in from their middle, pulled 40 into the box (its west edge-middle), the nearest of the places that see all three
+  const three: ChunkAt[] = [[-50, 140], [-50, 141], [-50, 142]];
+  const named = viewpointsFrom(WEST_BOX, [{ x: -693, z: 2262 }, { x: -658, z: 2228 }], three);
+  t.deepEqual(named[0], { c: { x: -749, z: 2264 }, d: horiz({ x: -749, z: 2264 }, { x: -693, z: 2262 }), n: 3 });
+  t.true(three.every(c => scansChunk(named[0].c, c)));
+  // what it names seen is not walked to (the walk out saw the east half: two walks, both west, not four)
+  const westLeft = (stood2: { x: number; z: number }[]) => all.filter(c => c[0] < -44 && !stood2.some(p => scansChunk(p, c)));
+  const halves = walkRound(WEST_BOX, { x: -693, z: 2262 }, westLeft);
+  t.is(halves.length - 1, 2, JSON.stringify(halves));
+  t.true(halves.slice(1).every(p => p.x === -749), JSON.stringify(halves));
+  // nothing unseen: no walk (named or reckoned)
+  t.deepEqual(viewpointsFrom(WEST_BOX, [{ x: -693, z: 2262 }], []), []);
+});
+
+test.serial('Nov 29: the look walks toward the chunks the bridge names unseen (foreign.marks `unseen`) and sees all of the west village\'s 132 from a start by its corner; an older jar\'s look reckons them from where it stood, and sees it all too', async (t) => {
+  for (const named of [true, false]) {
+    const bell = { x: -693, y: 69, z: 2262 };
+    const marks = [{ ...bell, name: 'bell' }, ...[[-749, 2228], [-658, 2228], [-749, 2301], [-658, 2301]].map(([x, z]) => ({ x, y: 68, z, name: 'white_bed' }))];
+    const villagers: Seen[] = [0, 1, 2, 3, 4, 5, 6].map(i => ({ id: 300 + i, name: 'villager', position: { x: bell.x + 3 + 2 * i, y: 69, z: bell.z - 4 + i }, profession: 'none', level: 1 }));
+    let pos = { x: -730, y: 69, z: 2285 };
+    // (the bridge's record of the chunks its scans looked at: a scan where the bot stands at each ask, as Foreign.fresh)
+    const looked = new Set<string>();
+    const walks: { x: number; z: number }[] = [];
+    const ctx = {
+      s: snap(KIT()), world: hallWorld(), signal: new AbortController().signal, progress: () => undefined, gain: () => undefined,
+      status: async () => ({ inWorld: true, position: { ...pos }, timeOfDay: 1000, dimension: 'overworld', spawn: { ...SPAWN } }),
+      act: async () => ({ ok: true, text: '' }),
+      call: async (m: string, p: Record<string, unknown> = {}) => {
+        if (m === 'goto') { pos = { x: Number(p.x), y: 69, z: Number(p.z) }; walks.push({ x: pos.x, z: pos.z }); return { arrived: true }; }
+        if (m === 'world.entities') return { entities: villagers.filter(v => horiz(v.position!, pos) <= Number(p.maxDistance ?? 32)) };
+        if (m === 'foreign.marks') {
+          for (const c of chunksOf({ x1: pos.x - 48, z1: pos.z - 48, x2: pos.x + 48, z2: pos.z + 48 })) looked.add(`${c[0]},${c[1]}`);
+          if (p.match) return { at: marks.map(b => ({ ...b })) };
+          const box = chunksOf({ x1: Number(p.x1), z1: Number(p.z1), x2: Number(p.x2), z2: Number(p.z2) });
+          const unseen = box.filter(c => !looked.has(`${c[0]},${c[1]}`));
+          return { kinds: {}, ominous: {}, chunks: box.length - unseen.length, of: box.length, ...(named ? { unseen } : {}) };
+        }
+        if (m === 'foreign.banners') return { at: [] };
+        if (m === 'foreign.zones') return { zones: [] };
+        return {};
+      }
+    } as unknown as GoalContext;
+    const look = await lookVillage(ctx, { ...pos }, T0, () => false);
+    t.deepEqual(look.looked, { chunks: 132, of: 132 }, `${named ? 'named' : 'an older jar'}: ${JSON.stringify(walks)}`);
+    t.true(walks.length <= VIEWPOINTS);
+    t.is(look.cut, undefined);
+    t.like(judgeVillage(look), { kind: 'free' });
+  }
 });
 
 test('D1 fix: a re-look keeps the walk home: no viewpoint walked to that the day would not bring it home from; a village found too late in the day is looked at on the next run, from that stop', async (t) => {

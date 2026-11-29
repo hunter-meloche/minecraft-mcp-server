@@ -14,7 +14,8 @@ import { WORK_AT, daylightLeft } from './schedule.js';
 import { noteHall } from './hallchores.js';
 import {
   AREA_GROW, FETCH_WAIT, HALL_FRESH, HALL_WANTS, ILLAGER, JOB_SITE, JUDGE_V, MARKERS_NEAR, OUTPOST_CLEAR, PLAYER_NOW, VILLAGE_MARK, VILLAGE_RANGE, VILLAGE_REACH, ZONES_NEAR, byJobSite, fetchWait, freshFree, joinAreas,
-  judgeVillage, knownVillage, lookArea, lureOn, movesOn, noteSeen, noteVillage, peekVillages, pennedIn, reachOf, rejudge, siteNow, siteOf, siteOpen, unseenDays, unseenWait, usedHow, variantOf, villageArea, villagesOf, wholeLook,
+  freeStands, judgeVillage, knownVillage, lookArea, lureOn, movesOn, noteSeen, noteVillage, partHolds, peekVillages, pennedIn, reachOf, rejudge, siteNow, siteOf, siteOpen, unseenDays, unseenWait, usedHow, variantOf, villageArea,
+  villagesOf, wholeLook,
   type LookZone, type Seen, type Verdict, type VillageLook, type VillageSite
 } from './village.js';
 import { GAME_DAY, IN_BY, fetchOf, floorOk, needMs as lureNeedMs, needParts, noteWhy, peekFetch, startLate, startNeed, wardOut, type FetchMemory, type NeedParts, type Trip as FetchTrip } from './fetch.js';
@@ -358,9 +359,10 @@ function lookWhy(s: Snapshot, world: WorldMemory, name: string): Decline | null 
 /**
  * The rung's variants under the lure (idle-plan V 5.2): a prepared trip's `bring:<site>` alone at its dawn (the morning
  * is the trip's); none while a trip is under way or a villager is out (the care's, and the yard holds its lifts); else a
- * `look:<site>` for each village open to it that wants a whole look and whose trip would fit one morning, the nearest
- * by its need first, its own need the whole look's (lookPlan: every viewpoint its village needs), then the searches as
- * before. The boat's `village x,z` moves are never offered.
+ * `look:<site>` for each village open to it that wants a whole look and whose trip would fit one morning (not held to a
+ * morning by a look that left its whole look's word standing: partHolds), the nearest by its need first, its own need
+ * the whole look's (lookPlan: every viewpoint its village needs), then the searches as before. The boat's `village x,z`
+ * moves are never offered.
  */
 function lureVariants(s: Snapshot, world: WorldMemory, searches: { id: string; dist: number; needMs: number; first?: true }[]): { id: string; dist: number; first?: true; needMs?: number }[] {
   const home = s.home ?? s.position, f = fetchNow(world), t = f?.trip;
@@ -370,7 +372,8 @@ function lureVariants(s: Snapshot, world: WorldMemory, searches: { id: string; d
   }
   if ((t && t.state !== 'prep' && t.state !== 'restore') || wardOut(world, s.now)) return [];
   const looks = peekVillages(world).sites.filter(q => siteOpen(q, home, s.now, 'lure', s.timeOfDay)).map(q => ({ q, st: lureState(world, q, s, home) }))
-    .filter(x => x.st.kind === 'look').sort((a, b) => a.st.needS - b.st.needS)
+    // (a look that left a whole look's free word standing holds the next to a morning: village.ts partHolds)
+    .filter(x => x.st.kind === 'look' && !partHolds(x.q, s.now, s.timeOfDay)).sort((a, b) => a.st.needS - b.st.needS)
     .map(x => ({ id: `${LOOK_AT}${variantOf(x.q)}`, dist: Math.round(horiz(x.q, home)), first: true as const, needMs: lookPlan(x.q, home).ms }));
   return [...looks, ...searches.filter(x => x.first), ...searches.filter(x => !x.first)];
 }
@@ -525,7 +528,9 @@ export const rungClock = (ctx: Pick<GoalContext, 'signal'>, clk: Clock): Clock &
  * at 3 it asks the lead), and cleared once the village is ready for one to be prepared. A look the run's time cut short
  * (VillageLook.cut) writes no wait for what it did not see: its village's last word stands, and the look is offered
  * again at the next day's start. A wait for what a look could not see holds the village to the next morning
- * (village.ts lureWaitHolds), and leaves the variant no dry mark of its own.
+ * (village.ts lureWaitHolds), and leaves the variant no dry mark of its own. A look that saw only part of a village
+ * whose whole look's free word stands, and found nothing that changes it, writes no wait at all (village.ts
+ * freeStands): "seen 129 of 132; the whole look of Nov 28 23:07Z stands", PREP's to go on.
  */
 async function lookRun(ctx: GoalContext, site: VillageSite, clk: Clock): Promise<WorkResult> {
   const { now, enough } = clk;
@@ -559,24 +564,38 @@ async function lookRun(ctx: GoalContext, site: VillageSite, clk: Clock): Promise
     return { gain: 0, text, mark: 'forget' };
   }
   const kept = noteVerdict(ctx.world, site, look, v, now());
-  const word = wordOn(v, kept);
+  // (a whole look's free word left standing by this look, which saw only part of the village (village.ts freeStands):
+  // no wait was written, and the word is the free one's)
+  const stood = v.kind === 'wait' && kept?.judged?.kind === 'free';
+  const word = stood ? { kind: 'free' as const, why: kept!.judged!.why } : wordOn(v, kept);
   const tod = (await ctx.status().catch(() => undefined))?.timeOfDay ?? ctx.s.timeOfDay;
   const st = kept && word.kind === 'free' ? lureState(ctx.world, kept, { now: now(), timeOfDay: tod }, home) : undefined;
+  const trip = st ? `; for a trip: ${st.kind === 'prep' ? 'ready to prepare' : st.why}` : '';
   // (a wait for what the look could not see: held to the next day's start, from the fourth in a row to the start of the
-  // day 2, 4... game days on (village.ts lureWaitHolds))
-  const holdDays = word.kind === 'wait' && !!kept?.judged && unseenWait(kept.judged) ? unseenDays(kept.judged) : 0;
+  // day 2, 4... game days on (village.ts lureWaitHolds); a part look under a word that stands, its next look the same
+  // (partHolds), where the rung would still look again)
+  const holdDays = stood ? (st?.kind === 'look' ? unseenDays(kept!.partial ?? {}) : 0)
+    : word.kind === 'wait' && !!kept?.judged && unseenWait(kept.judged) ? unseenDays(kept.judged) : 0;
   const again = !holdDays ? '' : holdDays > 1 ? `; looked at again ${holdDays} game days on` : '; looked at again at the next day\'s start';
   const text = v.kind === 'none' ? `nothing of the village at ${fmt(site)} seen (${v.why}): looked at again later`
-    : `looked at the village at ${fmt(site)} (${seen}): ${word.kind === 'free' ? `free (${word.why})${st ? `; for a trip: ${st.kind === 'prep' ? 'ready to prepare' : st.why}` : ''}`
-      : word.kind === 'theirs' ? `someone's, left alone: ${word.why}` : `${word.why}${again}`}`;
+    : stood ? `looked at the village at ${fmt(kept!)}: seen ${look.looked.chunks} of ${look.looked.of}; the whole look of ${dayClock(kept!.judged!.at)} stands (free: ${word.why})${trip}${again}`
+      : `looked at the village at ${fmt(site)} (${seen}): ${word.kind === 'free' ? `free (${word.why})${trip}`
+        : word.kind === 'theirs' ? `someone's, left alone: ${word.why}` : `${word.why}${again}`}`;
   say(ctx, text);
   noteWhy(ctx.world, 'look', st?.kind === 'prep' ? undefined : text.slice(0, 200), now());
   ctx.save?.();
   // (judged: its word stands. Nothing seen there: tried again later, the longer each time. A wait for what it could not
   // see is its village's own hold, to a morning: no dry mark beside it ('forget' to the wrapper), for one of 20 min, a
-  // whole game day, outlasted the hold and held the look past its morning)
-  return { gain: 0, text, ...(v.kind === 'none' ? {} : { mark: holdDays ? 'forget' as const : 'first' as const }) };
+  // whole game day, outlasted the hold and held the look past its morning; so is a part look's under a word that stands)
+  return { gain: 0, text, ...(v.kind === 'none' ? {} : { mark: holdDays || stood ? 'forget' as const : 'first' as const }) };
 }
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+/** A time as its day and UTC clock, for the words: "Nov 28 23:07Z". */
+const dayClock = (t: number): string => {
+  const d = new Date(t);
+  return Number.isFinite(t) ? `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()} ${d.toISOString().slice(11, 16)}Z` : '?';
+};
 
 // ------------------------------------------------------------------------------------------------ looks
 
@@ -680,33 +699,79 @@ export async function dangerAt(ctx: GoalContext, at: { x: number; y?: number; z:
 const homeBy = (enough: () => boolean, left: () => number, home: { x: number; z: number }) =>
   (to?: { x: number; z: number }): boolean => enough() || (!!to && left() < VIEWPOINT_MS + horiz(to, home) / 3 * 1000);
 
-/** A look's viewpoints are its box's corners pulled this far in, and one is walked to only this far from every place looked from. */
+/**
+ * A look's viewpoints lie this far inside its box (the scans' SCAN_REACH from there still takes in the box's edge
+ * chunks: the walk stays in the village, not 16 out round it).
+ */
 const CORNER_IN = 40;
+/** The scans' reach round the bot (Foreign.java SCAN_RADIUS): the whole chunks within 48 of the block it stands in, a square. */
+const SCAN_REACH = 48;
 type Flat = { x1: number; z1: number; x2: number; z2: number };
 /** The box a look counts the chunks of (pure): the village's area and MARKERS_NEAR round it (foreign.marks' `of`). */
 const lookBox = (a: Flat): Flat => ({ x1: a.x1 - MARKERS_NEAR, z1: a.z1 - MARKERS_NEAR, x2: a.x2 + MARKERS_NEAR, z2: a.z2 + MARKERS_NEAR });
+/** A chunk (its x and z, block >> 4), as foreign.marks names those of a box its scans have not looked at (`unseen`). */
+export type ChunkAt = readonly [number, number];
+/** Whether a scan from `p` looks at chunk `c` (pure): Foreign.scan's square of chunks round the block the bot stands in. */
+export const scansChunk = (p: { x: number; z: number }, c: ChunkAt): boolean => {
+  const x = Math.floor(p.x), z = Math.floor(p.z);
+  return c[0] >= (x - SCAN_REACH) >> 4 && c[0] <= (x + SCAN_REACH) >> 4 && c[1] >= (z - SCAN_REACH) >> 4 && c[1] <= (z + SCAN_REACH) >> 4;
+};
+/** The chunks of a box (pure), as foreign.marks counts its `of`. */
+export function chunksOf(b: Flat): ChunkAt[] {
+  const out: ChunkAt[] = [];
+  for (let cx = Math.floor(b.x1) >> 4; cx <= Math.floor(b.x2) >> 4; cx++) for (let cz = Math.floor(b.z1) >> 4; cz <= Math.floor(b.z2) >> 4; cz++) out.push([cx, cz]);
+  return out;
+}
+/** The unseen chunks foreign.marks names (a jar since Nov 29), each a pair of whole numbers; undefined from an older jar. */
+const unseenOf = (u: unknown): ChunkAt[] | undefined =>
+  (Array.isArray(u) ? u.filter((c): c is [number, number] => Array.isArray(c) && c.length === 2 && Number.isInteger(c[0]) && Number.isInteger(c[1])) : undefined);
 
 /**
- * Where a look round a village walks next (pure): the corners of its box pulled CORNER_IN in (the scans see 48 round
- * the bot), those CORNER_IN or more from every place it has looked from, the farthest first. lookVillage walks them
- * (but for one by a pillager outpost), and lookPlan reckons a whole look's time on them.
+ * Where a look round a village walks next (pure), aimed at the part of its box not seen yet: the chunks the bridge
+ * names unseen (`unseen`, foreign.marks), else those no scan from a place it has looked from takes in (Foreign.scan's
+ * square, SCAN_REACH round each: what the bridge names when nothing of the box was seen before). The places to walk
+ * to: the box's four corners and four edge-middles pulled CORNER_IN in, and the middle of the unseen chunks; each one
+ * whose scan would take in some of them, and more than STOP_RANGE (the walk's own range) from every place looked from.
+ * One that takes in all of them first, the nearest their middle; else the farthest from every place looked from first
+ * (the more it would take in on a tie). lookVillage walks them (but for one by a pillager outpost), and lookPlan
+ * reckons a whole look's time on them. Live on Nov 29 06:46Z the four corners of the west village's box (walked as its
+ * first 121 chunks had it) left 3 of its 132 unseen; and with a corner by where a look began (within 40 of it: no walk
+ * there) the corners left that corner's edge chunks unseen for good.
  */
-export function viewpointsFrom(box: Flat, visited: readonly { x: number; z: number }[]): { c: { x: number; z: number }; d: number }[] {
-  const pull = (lo: number, hi: number, v: number) => (v === lo ? Math.min(hi, lo + CORNER_IN) : Math.max(lo, hi - CORNER_IN));
-  const corners = [[box.x1, box.z1], [box.x2, box.z1], [box.x1, box.z2], [box.x2, box.z2]].map(([x, z]) => ({ x: pull(box.x1, box.x2, x), z: pull(box.z1, box.z2, z) }));
-  return corners.map(c => ({ c, d: Math.min(...visited.map(v => horiz(v, c))) })).sort((p, q) => q.d - p.d).filter(x => x.d >= CORNER_IN);
+export function viewpointsFrom(box: Flat, visited: readonly { x: number; z: number }[], unseen?: readonly ChunkAt[]): { c: { x: number; z: number }; d: number; n: number }[] {
+  const all = chunksOf(box), inBox = new Set(all.map(c => `${c[0]},${c[1]}`));
+  const left = unseen ? unseen.filter(c => inBox.has(`${c[0]},${c[1]}`)) : all.filter(c => !visited.some(v => scansChunk(v, c)));
+  if (!left.length) return [];
+  // (each axis: its two ends CORNER_IN in, the middle where the box is narrower than that)
+  const ends = (lo: number, hi: number) => [Math.min(hi, lo + CORNER_IN), Math.max(lo, hi - CORNER_IN)] as const;
+  const [ax, bx] = ends(box.x1, box.x2), [az, bz] = ends(box.z1, box.z2);
+  const mx = Math.floor((box.x1 + box.x2) / 2), mz = Math.floor((box.z1 + box.z2) / 2);
+  const clamp = (lo: number, hi: number, mid: number, v: number) => (lo <= hi ? Math.min(hi, Math.max(lo, v)) : mid);
+  // (the middle of the unseen chunks: the mean of theirs)
+  const ux = Math.round(left.reduce((a, c) => a + c[0] * 16 + 8, 0) / left.length), uz = Math.round(left.reduce((a, c) => a + c[1] * 16 + 8, 0) / left.length);
+  const points = [
+    { x: ax, z: az }, { x: bx, z: az }, { x: ax, z: bz }, { x: bx, z: bz },
+    { x: mx, z: az }, { x: mx, z: bz }, { x: ax, z: mz }, { x: bx, z: mz },
+    { x: clamp(ax, bx, mx, ux), z: clamp(az, bz, mz, uz) }
+  ].filter((p, i, ps) => ps.findIndex(q => q.x === p.x && q.z === p.z) === i);
+  const out = points.map(c => ({ c, d: visited.length ? Math.min(...visited.map(v => horiz(v, c))) : Infinity, n: left.filter(u => scansChunk(c, u)).length }))
+    .filter(x => x.n > 0 && x.d > STOP_RANGE);
+  // (one that takes in all of them: the nearest their middle, the walk's few blocks short of it notwithstanding)
+  const whole = (x: { n: number }) => x.n === left.length, u = { x: ux, z: uz };
+  return out.sort((p, q) => (whole(q) ? 1 : 0) - (whole(p) ? 1 : 0) || (whole(p) ? horiz(u, p.c) - horiz(u, q.c) : q.d - p.d || q.n - p.n));
 }
 
 /**
  * What a WHOLE look at a village needs of the run (pure), as lookVillage walks it from where the walk out ends (the
  * site's middle): the walk out from home and the scans and pens (LOOK_MS), then each viewpoint it walks to (viewpointsFrom
- * on the box: the area the judge last saw, else the ground the site covers, and MARKERS_NEAR round it; up to VIEWPOINTS),
- * each walk asked with VIEWPOINT_MS and the walk home from where it goes in hand (homeBy) and counted at 3 a second, then
- * home from the last. The need is the most any of those asks comes to; with no viewpoint to walk to it is lookNeedMs's.
- * The look itself stops sooner once the scans have seen every chunk of the box (those they saw earlier in the client's
- * session count too: Foreign.java keeps them until a restart), never later. Live on Nov 28 20:06Z the west village (its
- * box 172 x 154, 132 chunks: four viewpoints, 315 s) was looked at from 6900 with 190 s in hand: its first viewpoint's
- * walk asked 143 s with 122 left, and the look ended at 75 of 132 chunks.
+ * on the box: the area the judge last saw, else the ground the site covers, and MARKERS_NEAR round it; the chunks left
+ * unseen those no scan from a place it stood at takes in, as the bridge names them with nothing of the box seen before;
+ * up to VIEWPOINTS), each walk asked with VIEWPOINT_MS and the walk home from where it goes in hand (homeBy) and
+ * counted at 3 a second, then home from the last. The need is the most any of those asks comes to; with no viewpoint
+ * to walk to it is lookNeedMs's. The look itself stops sooner once the scans have seen every chunk of the box (those
+ * they saw earlier in the client's session count too: Foreign.java keeps them until a restart), never later. Live on
+ * Nov 28 20:06Z the west village (its box 172 x 154, 132 chunks: four viewpoints, 315 s) was looked at from 6900 with
+ * 190 s in hand: its first viewpoint's walk asked 143 s with 122 left, and the look ended at 75 of 132 chunks.
  */
 export function lookPlan(site: VillageSite, home: { x: number; z: number }): { ms: number; viewpoints: { x: number; z: number }[] } {
   const box = lookBox(lookArea(site));
@@ -744,12 +809,13 @@ export function lookShort(site: VillageSite, home: { x: number; z: number }, han
 /**
  * The look round a village for the judge: its bells, beds and job sites as the scans saw them (foreign.marks), the
  * creatures round it (each villager's own few cells read for a pen), the markers in its area and 16 round it, how much
- * of that the scans have seen (walking to up to VIEWPOINTS more places when not all), the builds of others, the players
- * remembered, the world spawn. `middle`: where the village is thought to be. The chunks seen add up across looks only
- * as the bridge keeps them (Foreign.java: every chunk its scans read this client session, markers and all, until a
- * restart); the brain keeps none of its own (Nov 28). A count of the villagers is one look's alone (village.ts
- * wholeLook), and a chunk seen before a restart has no markers left in the bridge for the judge to read: a record of
- * the chunks earlier looks saw could only steer this look's walks toward chunks it must see itself all the same.
+ * of that the scans have seen (walking to up to VIEWPOINTS more places when not all, each toward the chunks the bridge
+ * names unseen: viewpointsFrom), the builds of others, the players remembered, the world spawn. `middle`: where the
+ * village is thought to be. The chunks seen add up across looks only as the bridge keeps them (Foreign.java: every
+ * chunk its scans read this client session, markers and all, until a restart); the brain keeps none of its own (Nov
+ * 28). A count of the villagers is one look's alone (village.ts wholeLook), and a chunk seen before a restart has no
+ * markers left in the bridge for the judge to read: a record of the chunks earlier looks saw could only steer this
+ * look's walks toward chunks it must see itself all the same.
  */
 export async function lookVillage(ctx: GoalContext, middle: Pos, now: number, enough: (to?: { x: number; z: number }) => boolean): Promise<VillageLook> {
   const seen = new Map<number, Seen>();
@@ -770,7 +836,7 @@ export async function lookVillage(ctx: GoalContext, middle: Pos, now: number, en
     }).then(m => ({ at: m.at ?? [] })).catch(() => ({ at: [] }));
     const a = area();
     if (!a) break;
-    const k = await ctx.call<{ kinds?: Record<string, number>; ominous?: Record<string, number>; chunks?: number; of?: number }>('foreign.marks', {
+    const k = await ctx.call<{ kinds?: Record<string, number>; ominous?: Record<string, number>; chunks?: number; of?: number; unseen?: unknown }>('foreign.marks', {
       x1: a.x1 - MARKERS_NEAR, z1: a.z1 - MARKERS_NEAR, x2: a.x2 + MARKERS_NEAR, z2: a.z2 + MARKERS_NEAR, y1: a.y1 - MARKERS_NEAR, y2: a.y2 + MARKERS_NEAR
     }).catch(() => undefined);
     kinds = k?.kinds ?? {};
@@ -779,9 +845,10 @@ export async function lookVillage(ctx: GoalContext, middle: Pos, now: number, en
     looked = { chunks: k?.chunks ?? 0, of: k?.of ?? 1 };
     if (looked.chunks >= looked.of || round === VIEWPOINTS) break;
     if (enough()) { cut = true; break; }
-    // the scans see 48 round the bot: on to the corner of the box farthest from where it has looked
-    const far = viewpointsFrom(lookBox(a), visited);
-    // (never to a corner by a pillager outpost: the look goes on from the others, or waits on the chunks unseen)
+    // the scans see 48 round the bot: on toward the part of the box not seen yet (the chunks the bridge names unseen;
+    // an older jar names none, and the scans from where it has looked tell them)
+    const far = viewpointsFrom(lookBox(a), visited, unseenOf(k?.unseen));
+    // (never to a viewpoint by a pillager outpost: the look goes on from the others, or waits on the chunks unseen)
     let next: { c: { x: number; z: number }; d: number } | undefined;
     for (const x of far) {
       const danger = await outpostNear(ctx, x.c, OUTPOST_CLEAR, [{ x: middle.x, z: middle.z, area: a }]);
@@ -862,8 +929,11 @@ function split(at: { x: number; y: number; z: number; name: string }[]): Pick<Vi
  * The judge's word written on the site (a free one is judged again on every move: a fresh look is what counts), the
  * site moved to its bell, with the area the judge saw; the village's other sites (within SAME_VILLAGE of it, or in that
  * area: noted from its villagers as the look went round) folded into it, one village one verdict (village.ts
- * foldSites: a site of it judged someone's before keeps that word, and all the ground it covered). Returns the site
- * kept (none: no village there, forgotten; but a site someone's is never forgotten, and is returned).
+ * foldSites: a site of it judged someone's before keeps that word, and all the ground it covered). Under the lure a
+ * look that saw only part of a village whose whole look's free word stands (village.ts freeStands) writes no word: the
+ * free word, its area and its count stand, the look noted beside them (`partial`, with the ground it judged on: a
+ * sighting there is this village). Returns the site kept (none: no
+ * village there, forgotten; but a site someone's is never forgotten, and is returned).
  */
 export function noteVerdict(world: WorldMemory, site: VillageSite, look: VillageLook, v: Verdict, now: number): VillageSite | undefined {
   const counts = { bells: look.bells.length, beds: look.beds.length, jobs: look.jobs.length, villagers: look.seen.filter(e => e.name === 'villager').length };
@@ -879,6 +949,28 @@ export function noteVerdict(world: WorldMemory, site: VillageSite, look: Village
     return undefined;
   }
   const kept = own ?? noteVillage(world, look.bells[0] ?? site, counts, now);
+  const lure = lureOn(world);
+  // (under the lure a look whose only finding is what it could not see leaves the free word of a whole look standing,
+  // its area and its count for the floor with it, and is noted on it (village.ts freeStands). The run's own site, where
+  // it is another of the village's (live on Nov 29 05:09Z one noted from its villagers, 70 from the bell), goes to the
+  // bell with its own word given up, and the fold takes it into that one)
+  const free = lure ? freeStands(w.sites, kept, look, v, now) : undefined;
+  if (free) {
+    if (kept !== free) {
+      const b = look.bells[0];
+      kept.x = b.x; kept.y = b.y; kept.z = b.z; kept.seenAt = now;
+      delete kept.judged; delete kept.area; delete kept.partial;
+    }
+    // (the ground it was judged on, the whole look's area and its own (judgeOnWhole), joined to the part looks' since
+    // the word: a villager seen in it is this village (village.ts covers), not a site of its own looked at again the
+    // same day; the area the floor's count was made on stands)
+    const p = free.partial, on = !!p && Number.isFinite(p.at) && p.at > free.judged!.at;
+    const n = on && Number.isFinite(p!.n) ? p!.n + 1 : 1;
+    const judgedOn = joinAreas(free.area, (v.kind === 'wait' && v.area) || free.area!);
+    free.partial = { at: now, chunks: look.looked.chunks, of: look.looked.of, n, area: on ? joinAreas(p!.area, judgedOn) : judgedOn };
+    free.seenAt = now;
+    return siteNow(villagesOf(world).sites, free);
+  }
   // (someone's on it already stays someone's: a fold may have made the village's someone's site the one found here;
   // the judge's narrower word does not undo it, and the ground it covered stays its as it moves to the bell and takes
   // the judge's area. But for an older judge's word today's may undo (rejudge: another build, a player's marker or
@@ -891,13 +983,15 @@ export function noteVerdict(world: WorldMemory, site: VillageSite, look: Village
   // wait from the fourth (village.ts waitAgain), and says when it is for what the look could not see, held to the next
   // morning only (lureWaitHolds))
   const judged: NonNullable<VillageSite['judged']> = { at: now, kind: v.kind, why: v.why.slice(0, 160), ...(v.kind === 'theirs' ? { rule: v.rule } : {}), v: JUDGE_V };
-  const lure = lureOn(world), before = kept.judged;
+  const before = kept.judged;
   if (lure && v.kind === 'wait') {
     const gist = (s: unknown) => String(s).replace(/-?\d+(\.\d+)?/g, '#');
     judged.n = before?.kind === 'wait' && gist(before.why) === gist(judged.why) ? (typeof before.n === 'number' && before.n >= 1 ? before.n : 1) + 1 : 1;
     if (v.unseen) judged.unseen = true;
   }
   Object.assign(kept, counts, { seenAt: now, judged: was ?? judged });
+  // (a part look noted on the word before: that word is gone)
+  delete kept.partial;
   // (under the lure, a look that saw all of it free: its count for the floor, no take since. A part look keeps the
   // count it has: idle-plan V 4.1, F-15)
   const whole = lure && !was ? wholeLook(look, v, now) : undefined;

@@ -172,6 +172,8 @@ public final class Foreign {
     static void dimensionChanged() { here().lastScan = Long.MIN_VALUE / 2; }
     /** How far round the bot it looks (horizontally; every height). */
     private static final int SCAN_RADIUS = 48;
+    /** The most chunks foreign.marks names unseen (a village's box is about 130). */
+    private static final int UNSEEN_MAX = 512;
     /** Markers this close together are one build; a zone on the surface is their box and this much more. */
     private static final int JOIN = 6, MARGIN = 4;
     /** An underground zone's margin: just round its own blocks (it mustn't reach up into the yard over it). */
@@ -620,13 +622,14 @@ public final class Foreign {
             return obj("dimension", which, "portals", out);
         });
         // {x1, z1, x2, z2, y1?, y2?, dimension?, match?: regex, max?: 64} -> {dimension, kinds: {name: count}, ominous:
-        // {name: count}, at: [{x, y, z, name, ominous?}], chunks, of}: the markers the scans have seen in a box (on any
-        // walk this session: what each chunk held
-        // when last looked at), counted by kind; `at` lists those whose name matches `match` (a village's bell, beds and
-        // job sites), nearest the box's middle first, at most `max`; `chunks` of the box's `of` chunks were looked at. The
+        // {name: count}, at: [{x, y, z, name, ominous?}], chunks, of, unseen: [[cx, cz]]}: the markers the scans have
+        // seen in a box (on any walk this session: what each chunk held when last looked at), counted by kind; `at` lists
+        // those whose name matches `match` (a village's bell, beds and job sites), nearest the box's middle first, at most
+        // `max`; `chunks` of the box's `of` chunks were looked at. The
         // brain's courtesy judge of a village (P5c) reads round it for what only a player puts there (a sign, a rail,
         // redstone, a portal): the zones name only their six commonest kinds, and a village's hundreds of planks hide a sign.
-        // `ominous`: of those kinds, the ominous banners (a pillager outpost's), which the judge takes for no player's mark
+        // `ominous`: of those kinds, the ominous banners (a pillager outpost's), which the judge takes for no player's mark.
+        // `unseen`: the box's chunks not looked at yet (block >> 4), at most UNSEEN_MAX: a look round a village walks to them
         s.register("foreign.marks", true, (p, c) -> {
             fresh(Minecraft.getInstance());
             String which = Names.strip(strParam(p, "dimension", Nether.here()));
@@ -640,11 +643,13 @@ public final class Foreign {
             Dim dim = dim(which);
             Map<String, Integer> kinds = new java.util.TreeMap<>(), ominous = new java.util.TreeMap<>();
             List<Mark> hits = new ArrayList<>();
+            JsonArray unseen = new JsonArray();
             int looked = 0, of = 0;
             for (int cx = x1 >> 4; cx <= x2 >> 4; cx++) for (int cz = z1 >> 4; cz <= z2 >> 4; cz++) {
                 of++;
                 long key = (((long) cx) << 32) ^ (cz & 0xffffffffL);
                 if (dim.looked.contains(key)) looked++;
+                else if (unseen.size() < UNSEEN_MAX) { JsonArray ch = new JsonArray(); ch.add(cx); ch.add(cz); unseen.add(ch); }
                 List<Mark> l = dim.byChunk.get(key);
                 if (l == null) continue;
                 for (Mark m : l) {
@@ -669,7 +674,7 @@ public final class Foreign {
                 if (hits.get(i).ominous()) o.addProperty("ominous", true);
                 at.add(o);
             }
-            return obj("dimension", which, "kinds", k, "ominous", om, "at", at, "chunks", looked, "of", of);
+            return obj("dimension", which, "kinds", k, "ominous", om, "at", at, "chunks", looked, "of", of, "unseen", unseen);
         });
         // {x?, z?, r?: 96, max?: 32} -> {dimension, at: [{x, y, z, name, ominous?}], chunks}: the banners in the chunks
         // the client holds within r of (x, z) (the bot, by default), read from their block entities now, the ominous ones

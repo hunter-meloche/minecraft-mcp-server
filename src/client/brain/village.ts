@@ -255,6 +255,14 @@ export interface VillageSite {
   /** the villagers counted at the last WHOLE look and the takes since: the floor a lure trip keeps (fetch.ts floorOk) */
   whole?: { at: number; villagers: number; takes: number };
   /**
+   * under the lure, the last look that saw only part of the village and left the free word of its whole look standing
+   * (freeStands): when, the chunks it saw of how many, and how many such looks in a row since that word, and the ground
+   * those looks judged on (the whole look's area and each one's own: judgeOnWhole), a sighting in which is this village
+   * (covers) as in the area. Dropped with the next word written. It holds the next look to a morning as a wait for what
+   * a look could not see would (partHolds)
+   */
+  partial?: { at: number; chunks: number; of: number; n: number; area?: { x1: number; z1: number; x2: number; z2: number } };
+  /**
    * its area as the judge last saw it (the box round its bell, beds, job sites and villagers, grown by AREA_GROW): a
    * sighting or a bell in it is this village, whatever its distance from the middle
    */
@@ -317,12 +325,15 @@ const horiz = (a: { x: number; z: number }, b: { x: number; z: number }) => Math
 const areaOk = (a: VillageSite['area']): a is NonNullable<VillageSite['area']> => !!a && fin(a.x1) && fin(a.z1) && fin(a.x2) && fin(a.z2);
 const inArea = (a: VillageSite['area'], p: { x: number; z: number }) => areaOk(a) && p.x >= a.x1 && p.x <= a.x2 && p.z >= a.z1 && p.z <= a.z2;
 /**
- * A place that is this village: within SAME_VILLAGE of its middle, or inside the area its judge saw. A site judged with
- * no area (by the code before areas were kept, or someone's by a player seen: noteSeen before version 4) reaches SAME_VILLAGE +
- * AREA_GROW, about the area a judge draws: live, the village judged someone's on Nov 15 has none and is never judged
- * again, and its villagers stand 70 and more from its bell (a site made for them was a trip out for nothing).
+ * A place that is this village: within SAME_VILLAGE of its middle, or inside the area its judge saw, or inside the
+ * ground the part looks under its standing free word judged on (`partial.area`: freeStands, the area kept as the whole
+ * look drew it). A site judged with no area (by the code before areas were kept, or someone's by a player seen:
+ * noteSeen before version 4) reaches SAME_VILLAGE + AREA_GROW, about the area a judge draws: live, the village judged
+ * someone's on Nov 15 has none and is never judged again, and its villagers stand 70 and more from its bell (a site made
+ * for them was a trip out for nothing). Live on Nov 29 the west village's villagers stood at x -763, its whole look's
+ * area from x -760: a site of their own, not judged, had a look the same day after each part look.
  */
-const covers = (s: VillageSite, p: { x: number; z: number }) => horiz(s, p) <= SAME_VILLAGE || inArea(s.area, p)
+const covers = (s: VillageSite, p: { x: number; z: number }) => horiz(s, p) <= SAME_VILLAGE || inArea(s.area, p) || inArea(s.partial?.area, p)
   || (!!s.judged && !areaOk(s.area) && horiz(s, p) <= SAME_VILLAGE + AREA_GROW);
 
 /**
@@ -424,6 +435,7 @@ function foldSites(sites: VillageSite[], inPlace: boolean): { sites: VillageSite
         // (the lure's words, the newer of each: a trip's that came to nothing, and the count of a whole look)
         if (c.fetch && fin(c.fetch.at) && (!m.fetch || !fin(m.fetch.at) || c.fetch.at > m.fetch.at)) m.fetch = c.fetch;
         if (c.whole && fin(c.whole.at) && (!m.whole || !fin(m.whole.at) || c.whole.at > m.whole.at)) m.whole = c.whole;
+        if (c.partial && fin(c.partial.at) && (!m.partial || !fin(m.partial.at) || c.partial.at > m.partial.at)) m.partial = c.partial;
         const add = c.judged?.kind === 'theirs' ? reachOf(c) : areaOk(c.area) ? c.area : undefined;
         if (add) m.area = joinAreas(m.area, add);
         into.set(s, t);
@@ -744,6 +756,61 @@ export function freshFree(site: VillageSite, now: number): { judged: NonNullable
 export function wholeLook(look: Pick<VillageLook, 'looked'>, v: Verdict, now: number): VillageSite['whole'] {
   if (v.kind !== 'free' || !(look.looked.chunks >= look.looked.of)) return undefined;
   return { at: now, villagers: v.villagers, takes: 0 };
+}
+
+/**
+ * A free word of a WHOLE look (pure): freshFree's (today's judge, under FRESH_FREE old), its floor's count written by
+ * the same look (`whole`, at the word's own time: wholeLook). A free word with no such count (the boat's, a hand's)
+ * gives PREP nothing to go on, and no look leaves it standing.
+ */
+export const wholeFree = (site: VillageSite, now: number): boolean => !!freshFree(site, now) && fin(site.whole?.at) && site.whole!.at === site.judged!.at;
+
+const gist = (s: unknown) => String(s).replace(/-?\d+(\.\d+)?/g, '#');
+
+/**
+ * Under the lure, the village's site whose free word a look leaves standing (pure), or undefined (the look's word is
+ * written as ever). The look's only finding is what it could not see: the judge's "not all of it seen yet", its bell
+ * seen, every call answered. The word is a WHOLE look's free one (wholeFree) on a site that is this village (one
+ * covering the bell seen; none of its sites someone's). What this look saw, judged on the whole look's area
+ * (judgeOnWhole), finds nothing that changes the word: free (no trading setup in use, no illagers by it, not by the
+ * spawn), VILLAGE_MIN or more villagers in that area (the floor of 5) and no fewer than the whole look counted less the
+ * takes since (its count for the floor stands: fetch.ts floorOk, and the trip's survey, read it; whole 7 and 5 seen gave
+ * 3 takes where the newer count gives 1), the bell where the whole look saw it, nothing noted that the whole look's word
+ * did not say (a player's marks, another build, a villager used, a pillager outpost; its numbers aside), and no player
+ * seen within PLAYER_CLEAR of it since. The bridge keeps no bed's place for a look
+ * to miss one by: beds count only to the village's area, which stands. Live on Nov 29 the west village's looks at
+ * 05:09Z (120 of 121 chunks, from a site of its villagers 70 from the bell) and 06:46Z (129 of 132) each wrote "not
+ * all of it seen yet" over the free word of its whole look of Nov 28 23:07Z (121 of 121, 5 villagers), and PREP had
+ * nothing to prepare a trip on.
+ */
+export function freeStands(sites: readonly VillageSite[], site: VillageSite, look: VillageLook, v: Verdict, now: number): VillageSite | undefined {
+  if (v.kind !== 'wait' || !v.unseen || look.unread?.length || !look.bells.length) return undefined;
+  const bell = look.bells[0], all = sites.includes(site) ? sites : [site, ...sites];
+  // (a site of the village someone's makes it someone's: the fold puts that word first)
+  if (all.some(q => q.judged?.kind === 'theirs' && covers(q, bell))) return undefined;
+  const free = [site, ...all].find(q => wholeFree(q, now) && covers(q, bell));
+  if (!free || !areaOk(free.area)) return undefined;
+  if (fin(free.bells) && free.bells > 0 && !look.bells.some(b => Math.abs(b.x - free.x) <= 1 && Math.abs(b.y - free.y) <= 1 && Math.abs(b.z - free.z) <= 1)) return undefined;
+  const w = judgeOnWhole(look, free.area);
+  // (a count with no number to it: none to keep, a whole look's first)
+  if (w.kind !== 'free' || w.villagers < VILLAGE_MIN || !(w.villagers >= free.whole!.villagers - free.whole!.takes)) return undefined;
+  const j = free.judged!, said = gist(j.why);
+  if ([...w.notes, ...(w.outposts.length ? ['a pillager outpost'] : [])].some(n => !said.includes(gist(n)))) return undefined;
+  if (look.players.some(p => fin(p.at) && p.at > j.at && offArea(w.area, p) < PLAYER_CLEAR)) return undefined;
+  return free;
+}
+
+/**
+ * Whether a look that left a whole look's free word standing (`site.partial`: freeStands) holds the village's next look
+ * under the lure (pure), as a wait for what the look could not see holds it (lureWaitHolds: to the next day's start,
+ * doubling from the fourth in a row). PREP reads the free word all the same: only a look the rung still wants on it
+ * (villagemove.ts lureState `look`: the word too old by the trip, no unemployed adult a day on) waits for the morning,
+ * not walked out to again the same day after each part look.
+ */
+export function partHolds(site: Pick<VillageSite, 'partial'>, now: number, tod?: number): boolean {
+  const p = site.partial;
+  if (!p || !fin(p.at)) return false;
+  return lureWaitHolds({ at: p.at, kind: 'wait', why: 'not all of it seen yet', unseen: true, n: fin(p.n) ? p.n : 1 }, now, tod);
 }
 
 // ------------------------------------------------------------------------------------------------ the judge
