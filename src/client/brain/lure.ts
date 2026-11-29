@@ -22,7 +22,7 @@ import { dangerAt, dryNext, here, lureSite, playerNow, say, walkOut, PLAYER_SIGH
 import { readShells } from './hallshells.js';
 import { gameDay, hallBeds, hallChoresOf, hallSites, headcount, inHallBox, noteHall } from './hallchores.js';
 import { prepare } from './project.js';
-import { CHEST_SPARE, FOOD_TARGET, gatherFood, readyFoodPoints } from './food.js';
+import { CHEST_SPARE, COOK_BATCH, FOOD_TARGET, gatherFood, readyFoodPoints } from './food.js';
 import { makeRoom } from './pockets.js';
 import { WORK_AT } from './schedule.js';
 
@@ -62,6 +62,12 @@ const PREP_TO = 12_300;
 const LIFTS_SLACK_S = 30;
 /** No lure before this time of day: a villager is abed until 10, and a look at 0-99 finds them rising. */
 const UP_AT = 100;
+/**
+ * PREP's cook for the kit's food: a piece is 200 ticks at the furnace, and this much of the evening is kept for the walks
+ * to the chests and the furnace (all of it by PREP_TO); a batch at most.
+ */
+const COOK_TICKS = 200;
+const COOK_SLACK = 600;
 /** The bot fed to this before a trip, and whole to this (PREP's kit); held and fed on the way below these. */
 const FED = 18;
 const WHOLE = 16;
@@ -180,6 +186,8 @@ const fmt = (p: Pos) => `(${Math.floor(p.x)}, ${Math.floor(p.y)}, ${Math.floor(p
 const idOf = (state: string | null | undefined) => (state ?? '').replace(/^minecraft:/, '').replace(/\[.*$/, '');
 const inArea = (a: Area | undefined, p: { x: number; z: number }) => !!a && p.x >= a.x1 && p.x <= a.x2 && p.z >= a.z1 && p.z <= a.z2;
 const secs = (ms: number) => Math.max(0, Math.round(ms / 1000));
+/** Stacks counted by name, every stack of a kind summed. */
+const summed = (items: readonly { name: string; count: number }[]) => { const m = new Map<string, number>(); for (const i of items) m.set(i.name, (m.get(i.name) ?? 0) + i.count); return m; };
 const stopped = (ctx: Pick<GoalContext, 'signal'>) => { if (ctx.signal.aborted) throw new Error('aborted'); };
 const short = (uuid: string) => uuid.slice(0, 8);
 /** The time of day as the work day runs: from 23500 on (the bot's dawn) the minutes before 0, as a negative. */
@@ -663,7 +671,11 @@ async function liftOne(ctx: GoalContext, trip: Trip, s: JobSite, why: 'job site'
   return `the ${name} at ${fmt(s.at)} not lifted: ${r.reason ?? 'no answer'}`;
 }
 
-/** The kit (4.1 part 2): four lures, two planks of the lock's wood, the tools, the food, the bot fed and whole, the room. Why short, or undefined. */
+/**
+ * The kit (4.1 part 2): four lures, the food, two planks of the lock's wood, the tools, the bot fed and whole, the room.
+ * Why short, or undefined. The food before the planks and the tools: its cook burns fuel, and whatever of theirs goes
+ * into the furnace is made good after it (or PREP declines), never found missing at the door step.
+ */
 async function kitWhy(ctx: GoalContext, lock: Lock, holders: number): Promise<string | undefined> {
   const inv = async () => ((await ctx.call<{ items?: { name: string; count: number; slot: number }[] }>('inventory').catch(() => undefined))?.items ?? []).filter(i => i.slot < SLOTS);
   const count = async (m: (n: string) => boolean) => (await inv()).filter(i => m(i.name)).reduce((a, i) => a + i.count, 0);
@@ -675,6 +687,29 @@ async function kitWhy(ctx: GoalContext, lock: Lock, holders: number): Promise<st
   }
   const wall = idOf((await ctx.call<{ blocks?: (string | null)[] }>('world.region', { ...lock.socket, width: 1, height: 1, length: 1 }).catch(() => undefined))?.blocks?.[0]);
   const wood = /_planks$/.test(wall) ? wall : 'oak_planks';
+  // (every stack summed by name, the off hand's too, as gatherFood counts them: a Map made of the stacks kept the last of
+  // each kind, and with a kind in two stacks PREP counted less than the top-up, which then had enough and took nothing)
+  const every = async () => (await ctx.call<{ items?: { name: string; count: number }[] }>('inventory').catch(() => undefined))?.items ?? [];
+  const ride = FOOD_TARGET + CHEST_SPARE, food = async () => readyFoodPoints(summed(await every()));
+  if (await food() < ride) {
+    await gatherFood(ctx, ride, true, true).catch(() => undefined);
+    // the chests' ready food short: their raw food cooked at the home furnace, as many pieces as the evening has time
+    // for (each is 200 ticks at it), the smelt's ore in there out of the way and back in the pockets, its next load
+    // (food.ts gatherFood's cook, oreAside). LIVE Nov 29 01:51Z the second dry run's PREP declined "short of food: 21
+    // food points of ready food carried, 40 wanted" with 260 raw beef, 320 potatoes and 390 raw fish in the chests.
+    // The socket's 2 planks are no fuel for it: the chests' coal is fetched for the lot instead (food.ts FoodReach)
+    let cooked = '';
+    if (await food() < ride) {
+      const pieces = Math.min(COOK_BATCH, Math.floor((PREP_TO - COOK_SLACK - await todNow(ctx)) / COOK_TICKS));
+      cooked = pieces > 0 ? (await gatherFood(ctx, ride, true, { cook: pieces, keep: { [wood]: 2 } }).catch((e: unknown) => (e as Error).message)).replace(/; now carrying \d+ food points$/, '')
+        : `no time to cook by ${PREP_TO}`;
+      stopped(ctx);
+    }
+    if (await food() < ride) await prepare(ctx, 'bread', Math.ceil((ride - (await food())) / 5) + (await count(n => n === 'bread'))).catch(() => undefined);
+    if (await food() < ride) return `short of food: ${await food()} food points of ready food carried, ${ride} wanted${cooked ? ` (the cook: ${cooked})` : ''}`;
+  }
+  // (after the food: with no coal anywhere the cook burns what wood is carried, the socket's past its 2 included, and
+  // the planks made good here: checked before the cook, PREP prepared with 1 and the door step had none to put back)
   if (await count(n => n === wood) < 2) {
     await prepare(ctx, wood, 2).catch(() => undefined);
     if (await count(n => n === wood) < 2) return `short of 2 ${wood} for the lock's socket`;
@@ -683,12 +718,6 @@ async function kitWhy(ctx: GoalContext, lock: Lock, holders: number): Promise<st
     if (await count(n => n.endsWith(`_${tool}`))) continue;
     await prepare(ctx, `stone_${tool}`, 1).catch(() => undefined);
     if (!(await count(n => n.endsWith(`_${tool}`)))) return `no ${tool} carried, and none made`;
-  }
-  const ride = FOOD_TARGET + CHEST_SPARE, food = async () => readyFoodPoints(new Map((await inv()).map(i => [i.name, i.count] as const)));
-  if (await food() < ride) {
-    await gatherFood(ctx, ride, true, true).catch(() => undefined);
-    if (await food() < ride) await prepare(ctx, 'bread', Math.ceil((ride - (await food())) / 5) + (await count(n => n === 'bread'))).catch(() => undefined);
-    if (await food() < ride) return `short of food: ${await food()} food points of ready food carried, ${ride} wanted`;
   }
   let st = await ctx.status().catch(() => undefined);
   if ((st?.food ?? ctx.s.food) < FED) { await ctx.act('eat', {}).catch(() => undefined); st = await ctx.status().catch(() => undefined); }

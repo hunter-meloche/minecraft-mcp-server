@@ -2,10 +2,11 @@ import { AVOID_UNLESS_ASKED } from '../../food.js';
 import { foodsFor26 } from '../tools.js';
 import { AT_HOME, fromGate, nearHome, no, type Gate, type Goal, type GoalContext, type Snapshot } from './goals.js';
 import type { Pos, WorldMemory } from './memory.js';
-import { collectFurnace, farmAll } from './chores.js';
-import { oreAside } from './project.js';
-import { FOOD_CARRY } from './pockets.js';
-import { chestTotals, freeChestTotals, peekChest, rememberReply, takeFromChests } from './chests.js';
+import { collectFurnace, farmAll, furnaceBusy, furnaceNow } from './chores.js';
+import { fuelFor, oreAside } from './project.js';
+import { FOOD_CARRY, NEAR_HOME } from './pockets.js';
+import { chestTotals, freeChestTotals, key, peekChest, rememberReply, storeInChests, takeFromChests } from './chests.js';
+import { heldByFetch } from './fetch.js';
 import { someones, type Creature } from './courtesy.js';
 import { BREED_STOCK } from './animals.js';
 import { placeNearHome } from './firsts.js';
@@ -163,10 +164,152 @@ export const larder: Goal = {
 };
 
 /**
- * Get ready food up to `target` points carried: from the home chests (unless `useChests` is off: the larder adds to
- * the stock rather than moving it about), baked, cooked, farmed, fished, hunted.
+ * Ready food kept in the home chests (food points), for the trips' top-ups from them (topUpForTrip, PREP's kit): a
+ * lure trip's 40 (TRIP_FOOD) and a deep trip's top-up after it. The larder keeps what is carried and stored together
+ * (LARDER), and with the bot carrying its meals the chests held a few meals beside 970 raw beef, potatoes and fish, and
+ * nothing cooked more of it: PREP declined "short of food: 21 food points ... carried, 40 wanted" (live, Nov 29 01:51Z).
  */
-export async function gatherFood(ctx: GoalContext, target: number, useChests: boolean, chestsOnly = false): Promise<string> {
+export const READY_STOCK = 64;
+/** Most raw food the cook round puts in at a time: one batch, about 3 minutes at the furnace (10.5 s a piece). */
+export const COOK_BATCH = 16;
+/** Free pocket slots the cook round runs with: the raw food, the fuel, what it cooks into. */
+const COOK_ROOM = 3;
+
+/**
+ * The cook round's batch: the raw kind in the chests that cooks into the most (beef and porkchops first), as many as
+ * bring the stock to READY_STOCK in coal's lots of 8 (one coal cooks 8: a batch of 4 burnt half of one for nothing), a
+ * batch at most and no more than the chests hold; undefined with no raw food stored. `stored`: the chests' free totals.
+ */
+export function cookBatch(stored: Record<string, number>, stock: number): { raw: string; n: number } | undefined {
+  const foods = foodsFor26();
+  const pts = (raw: string) => foods[COOKS_TO[raw]]?.foodPoints ?? 0;
+  const raw = Object.keys(COOKS_TO).filter(r => (stored[r] ?? 0) > 0 && pts(r) > 0).sort((a, b) => pts(b) - pts(a))[0];
+  if (!raw) return undefined;
+  const lots = Math.ceil(Math.ceil(Math.max(1, READY_STOCK - stock) / pts(raw)) / 8) * 8;
+  return { raw, n: Math.min(COOK_BATCH, stored[raw], lots) };
+}
+
+/** The ready food in the home chests as last seen, the jobs' and the community's held stock left out (food points). */
+const readyStored = (world: WorldMemory) => readyFoodPoints(new Map(Object.entries(freeChestTotals(world))));
+
+/**
+ * Run now? The "no" in the larder's order: no home; the stock full; no raw food in the chests to cook (it never runs
+ * for none); then what keeps a wanted round from going (no furnace, not at home, the furnace the smelt's for now, no
+ * room, no fuel); the hour last.
+ */
+const cookGate = (s: Snapshot, world: WorldMemory): Gate => {
+  if (!s.home || s.dimension !== 'overworld') return no.away(s, 'cook', NEAR_HOME);
+  const stored = freeChestTotals(world), stock = readyStored(world);
+  const keep = `${stock} food points of ready food in the chests (keep ${READY_STOCK})`;
+  if (stock >= READY_STOCK) return { cause: 'stocked', text: keep };
+  const batch = cookBatch(stored, stock);
+  if (!batch) return { cause: 'unneeded', text: `${keep}: no raw food in them to cook` };
+  const furnace = world.landmarks.furnace;
+  if (!furnace) return { cause: 'unneeded', text: `${keep}: no furnace at home` };
+  // (a smoker or a blast furnace as the furnace is a job block: lifted out of a villager's way, it waits to go back)
+  if (heldByFetch(world, furnace)) return { cause: 'hold', text: `${keep}: the furnace is lifted for a villager` };
+  if (s.sleeping || !nearHome(s, NEAR_HOME)) return no.away(s, 'cook', NEAR_HOME);
+  // the smelt's load done or nearly, and its next with the furnace free, go first; a load with longer to go comes out
+  // of the way for the batch (furnaceBusy), and wants its slots: the ore and what it cooked of it
+  const busy = furnaceBusy(s, world);
+  if (busy) return { cause: 'hold', text: `${keep}: ${busy} (the smelt's first)` };
+  const room = COOK_ROOM + (furnaceNow(world, s.now)?.left ? 2 : 0);
+  if (36 - s.slotsUsed < room) return no.pockets(s, 'cook', 37 - room);
+  if (!FUELS.some(f => (s.counts.get(f) ?? 0) > 0 || (stored[f] ?? 0) > 0)) return { cause: 'unneeded', text: `${keep}: no fuel to cook with, carried or stored` };
+  return no.late(s, 'cook', 3000) ?? { want: `${keep}: ${batch.n} ${batch.raw} to cook` };
+};
+
+/**
+ * The cook round: by day at home, raw food from the chests cooked in one batch at the home furnace and the cooked food
+ * put in the chests, so a trip's top-up from them (PREP's, the deep trip's) finds ready food there and the
+ * furnace is never wanted for its meals as it sets out. Low (21): just above the sort and the pack, under every other
+ * chore and every survival goal, over the work queue's rungs (18 down: by day one always wants, and a round under
+ * them would never run); it stops nothing (it goes at a hand-over), so a trip under way (TRIP_URGENCY) is never cut.
+ * Its batch waits for the smelt's load done or nearly and for its next with the furnace free, and goes between a load
+ * with longer to go, which comes out of the way for it and back in the pockets (furnaceBusy, oreAside): with the ore
+ * coming in all day it would never find the furnace free. It holds the smelt's next load a few minutes at most.
+ */
+export const cook: Goal = {
+  name: 'cook',
+  priority: 21,
+  timeoutMs: 6 * 60_000,
+  retryMs: 10 * 60_000,
+  gate: cookGate,
+  ...fromGate(cookGate),
+  cuts: () => false,
+  run: async ctx => {
+    const did: string[] = [];
+    const say = (t: string) => { did.push(t); ctx.progress(t); };
+    const furnace = ctx.world.landmarks.furnace;
+    if (!furnace) throw new Error('no furnace at home');
+    // (what it carries before: the cooked food that comes out after, this batch's and a cut one's, goes in the chests)
+    const before = await counts(ctx);
+    // a look in first: what it finished comes out (the smelt's ingots, a cut batch's food), and a load still in it is
+    // the smelt's (one gone in since the snapshot, or a look 30 min old): with time to go, out of the way and back in
+    // the pockets as its next load (oreAside: what it cooked of it first; no room for it, it fails on the pockets);
+    // nearly done, or no ore, it is left to finish and no batch goes now (furnaceBusy)
+    const took = await collectFurnace(ctx);
+    if (took) say(`took ${took} out of the furnace`);
+    const smelt = furnaceNow(ctx.world, ctx.s.now);
+    if (smelt?.left && !furnaceBusy(ctx.s, ctx.world)) {
+      await oreAside(ctx);
+      if (!furnaceNow(ctx.world, ctx.s.now)?.left) say(`the smelt's ${smelt.left} ${smelt.item} out of the way, carried for its next load`);
+    }
+    const load = furnaceNow(ctx.world, ctx.s.now);
+    if (load?.left) return [...did, `the furnace is cooking ${load.left} ${load.item}: the smelt's, no batch now`].join('; ');
+    const batch = cookBatch(freeChestTotals(ctx.world), readyStored(ctx.world));
+    if (!batch) throw new Error('no raw food in the chests to cook');
+    const { raw } = batch;
+    const got = await takeFromChests(ctx, raw, batch.n);
+    if (!got) throw new Error(`no ${raw} came out of the chests (${batch.n} wanted)`);
+    say(`took ${got} ${raw} out of the chests`);
+    const raws = (await counts(ctx)).get(raw) ?? 0;
+    // (fuel for the whole batch: carried, else coal from the chests, project.ts fuelFor)
+    const fuel = await fuelFor(ctx, {}, got);
+    // the batch is the furnace's load while it cooks, as the smelt's is: a run cut at the furnace (a round more urgent)
+    // leaves it cooking on its own, and the smelt's ore then waits for it rather than finding the input taken
+    if (fuel) ctx.world.furnaceLoad = { item: raw, count: got, at: ctx.s.now };
+    const r = fuel ? await ctx.act('smelt-item', { ...furnace, inputItem: raw, inputCount: got, fuelItem: fuel, takeOutput: true, timeoutMs: got * 10_500 + 15_000 }) : undefined;
+    // and looked in again: emptied, the load is forgotten; any of it left unlit comes back out (collectFurnace)
+    if (fuel) await collectFurnace(ctx).catch(() => '');
+    const after = await counts(ctx);
+    const made = raws - (after.get(raw) ?? 0);
+    // the cooked food into the chests (the meals carried are the food goal's), and any of the batch left raw back
+    const into: string[] = [];
+    let out = 0, stored = 0;
+    for (const c of new Set(Object.values(COOKS_TO))) {
+      const k = (after.get(c) ?? 0) - (before.get(c) ?? 0);
+      if (k <= 0) continue;
+      const n = await storeInChests(ctx, c, k);
+      out += k;
+      stored += n;
+      into.push(`${n} ${c}`);
+    }
+    if (made > 0) say(`cooked ${made} ${raw}, ${into.join(' and ')} into the chests`);
+    const rawLeft = (after.get(raw) ?? 0) - (before.get(raw) ?? 0);
+    if (rawLeft > 0) await storeInChests(ctx, raw, rawLeft).catch(() => 0);
+    if (made <= 0) throw new Error(`could not cook ${raw}: ${r ? r.text.slice(0, 120) : 'no fuel to cook with'}`);
+    // (none of it in the chests, the storage full: a failure, so it waits its retry; done, the stock still short, it
+    // would cook a batch into the pockets again at once)
+    if (!stored && out) throw new Error(`${did.join('; ')}: the chests took none of it`);
+    return `${did.join('; ')}; ${readyStored(ctx.world)} food points of ready food in the chests (keep ${READY_STOCK})`;
+  }
+};
+
+/**
+ * How far gatherFood goes beyond the chests' ready food: `true`, nowhere (a trip's top-up: no raw food out for a cook
+ * that never comes); `{ cook }`, to the home furnace only, with the chests' raw food too: as much as cooks into the rest
+ * of the target, `cook` pieces at most (each is 10 s at the furnace: PREP's evening hours), and nothing further (no
+ * bread from the pens' wheat, no farm, fishing or hunt: those are the food goal's, and go out); `keep`, what is carried
+ * that is no fuel for it (PREP's 2 planks for the lock's socket). `false`: all of it.
+ */
+export type FoodReach = boolean | { cook: number; keep?: Record<string, number> };
+
+/**
+ * Get ready food up to `target` points carried: from the home chests (unless `useChests` is off: the larder adds to
+ * the stock rather than moving it about), baked, cooked, farmed, fished, hunted; `only` stops it short (FoodReach).
+ */
+export async function gatherFood(ctx: GoalContext, target: number, useChests: boolean, only: FoodReach = false): Promise<string> {
   const did: string[] = [];
   const say = (t: string) => { did.push(t); ctx.progress(t); };
   const { landmarks } = ctx.world;
@@ -177,6 +320,21 @@ export async function gatherFood(ctx: GoalContext, target: number, useChests: bo
   const filled = () => readyFoodPoints(have) >= fill;
   const refresh = async () => { have = await counts(ctx); };
   const foods = foodsFor26();
+  const chestsOnly = only === true;
+  // (the home's cook for a target, PREP's: the pieces it has time for, the raw kinds that cook into the most first)
+  const pieces = typeof only === 'object' ? Math.max(0, Math.floor(only.cook)) : undefined;
+  const keep = typeof only === 'object' ? only.keep ?? {} : {};
+  const cooked = (raw: string) => foods[COOKS_TO[raw]]?.foodPoints ?? 0;
+  const rawBest = Object.keys(COOKS_TO).sort((a, b) => cooked(b) - cooked(a));
+  /** The raw food carried that the home's cook takes (its pieces, the best first), as [kind, pieces]. */
+  const toCook = (): [string, number][] => {
+    let left = pieces ?? Infinity;
+    const out: [string, number][] = [];
+    for (const raw of rawBest) { const k = Math.min(have.get(raw) ?? 0, left); if (k > 0) { out.push([raw, k]); left -= k; } }
+    return out;
+  };
+  // with what it carries raw cooked, the target is reached: no more raw out of the chests for the home's cook
+  const covered = () => enough() || readyFoodPoints(have) + toCook().reduce((a, [raw, k]) => a + k * cooked(raw), 0) >= target;
   // the pens' wheat stays out of the bake (breadToBake), unless the bot is starving
   const starve = starving(ctx.s);
   const bake = async () => {
@@ -186,27 +344,39 @@ export async function gatherFood(ctx: GoalContext, target: number, useChests: bo
     if (r.ok) say(`baked ${n} bread`);
     await refresh();
   };
+  // a cook that could not (the furnace's ore with no room, the input taken): said in the home's cook's words, which
+  // PREP's decline gives; in the log only otherwise, as ever
+  const couldNot = (t: string) => (pieces !== undefined ? say(t) : ctx.progress(t));
+  // (the home's cook: only the chests remembered with food in them, not a walk to each of the 54 for none)
+  const hasFood = (c: Pos) => Object.keys(ctx.world.chestItems?.[key(c)] ?? {}).some(n => foods[n] && !AVOID_UNLESS_ASKED.has(n));
 
   // 1. the home chests
-  for (const chest of useChests ? landmarks.chests : []) {
+  for (const chest of useChests ? landmarks.chests.filter(c => pieces === undefined || hasFood(c)) : []) {
     // no walk to another chest once at the target: the spare is taken from a chest it opens anyway
-    if (enough()) break;
+    if (enough() || (pieces !== undefined && covered())) break;
     const inside = await peekChest(ctx, chest).catch(() => ({} as Record<string, number>));
     const edible = Object.entries(inside)
       // (chests only, nothing is cooked after: no raw food out for a cook that never comes. Live, Nov 22: the rails
       // move's top-up took salmon, chicken, mutton and potatoes, a slot each, filled all 36, and the stash cut it short)
-      .filter(([n]) => foods[n] && !AVOID_UNLESS_ASKED.has(n) && !(chestsOnly && COOKS_TO[n]))
-      .sort(([a], [b]) => (COOKS_TO[a] ? 1 : 0) - (COOKS_TO[b] ? 1 : 0) || foods[b].foodPoints - foods[a].foodPoints);
+      .filter(([n]) => foods[n] && !AVOID_UNLESS_ASKED.has(n) && !((chestsOnly || pieces === 0) && COOKS_TO[n]))
+      .sort(([a], [b]) => (COOKS_TO[a] ? 1 : 0) - (COOKS_TO[b] ? 1 : 0) ||
+        (pieces !== undefined && COOKS_TO[a] ? cooked(b) - cooked(a) : foods[b].foodPoints - foods[a].foodPoints));
     for (const [name, n] of edible) {
       if (filled()) break;
       // the spare is ready food only: raw meat (sorted last) comes out for the cook just while short of the target
-      if (COOKS_TO[name] && enough()) break;
+      if (COOKS_TO[name] && (pieces !== undefined ? covered() : enough())) break;
       // never past the stack of a kind the stash leaves carried (FOOD_CARRY): all the raw meat of a chest came out to
       // be cooked, and with more than a stack of it and a furnace that would not cook, the stash would put the rest
       // back and this take it out again, turn about
       const most = FOOD_CARRY - (have.get(name) ?? 0);
       if (most <= 0) continue;
-      const want = Math.min(most, COOKS_TO[name] ? n : Math.min(n, Math.ceil((fill - readyFoodPoints(have)) / foods[name].foodPoints)));
+      let want = Math.min(most, COOKS_TO[name] ? n : Math.min(n, Math.ceil((fill - readyFoodPoints(have)) / foods[name].foodPoints)));
+      // (the home's cook: no more raw out than cooks into the rest of the target, nor than the pieces it has time for)
+      if (COOKS_TO[name] && pieces !== undefined) {
+        const rest = target - readyFoodPoints(have) - toCook().reduce((a, [raw, k]) => a + k * cooked(raw), 0);
+        want = Math.min(want, pieces - toCook().reduce((a, [, k]) => a + k, 0), Math.ceil(rest / cooked(name)));
+        if (want <= 0) continue;
+      }
       const r = await ctx.act('take-from-chest', { ...chest, item: name, count: want });
       rememberReply(ctx.world, chest, r.text);
       if (r.ok) say(`took ${want} ${name}`);
@@ -214,7 +384,7 @@ export async function gatherFood(ctx: GoalContext, target: number, useChests: bo
     }
     // (the wheat beyond the pens' stock only: the round takes that out of the chests to breed from)
     const wheat = Math.min(27, inside.wheat ?? 0, wheatSpare(ctx.world, starve));
-    if (wheat > 0 && !enough() && !chestsOnly) {
+    if (wheat > 0 && !enough() && only === false) {
       const r = await ctx.act('take-from-chest', { ...chest, item: 'wheat', count: wheat });
       rememberReply(ctx.world, chest, r.text);
       if (r.ok) say('took wheat');
@@ -227,11 +397,12 @@ export async function gatherFood(ctx: GoalContext, target: number, useChests: bo
     return `${did.join('; ')}; now carrying ${readyFoodPoints(have)} food points`;
   }
 
-  // 2. bread from wheat
-  if (!enough()) await bake();
+  // 2. bread from wheat (not the home's cook: the bread is PREP's own next step, from the chests' or the wheat)
+  if (!enough() && pieces === undefined) await bake();
 
   // 3. cook what it carries
   let cleared = false;
+  let cookLeft = pieces ?? Infinity;
   const cook = async () => {
     // a new bot with meat and no furnace yet: one from 8 cobblestone beside home (raw meat isn't ready food)
     if (!landmarks.furnace && Object.keys(COOKS_TO).some(raw => (have.get(raw) ?? 0) > 0) && ctx.s.home &&
@@ -247,11 +418,17 @@ export async function gatherFood(ctx: GoalContext, target: number, useChests: bo
       const took = await collectFurnace(ctx).catch(() => '');
       if (took) { ctx.progress(`took ${took} out of the furnace`); await refresh(); }
     }
-    for (const [raw] of Object.entries(COOKS_TO)) {
-      const n = have.get(raw) ?? 0;
+    for (const raw of pieces !== undefined ? rawBest : Object.keys(COOKS_TO)) {
+      const carried = have.get(raw) ?? 0;
+      // (the home's cook: what the rest of the target takes of it, within the pieces left; else all of it)
+      const n = pieces === undefined ? carried : Math.min(carried, cookLeft, Math.ceil(Math.max(0, target - readyFoodPoints(have)) / (cooked(raw) || 1)));
       if (!n) continue;
-      let fuel = FUELS.find(f => (have.get(f) ?? 0) > 0);
-      if (!fuel) {
+      // (the home's cook: fuel for all of it, none of what it keeps, else the chests' coal for it (project.ts fuelFor).
+      // The first fuel carried was burnt as it came, and with the stash's coal put away that was PREP's 2 planks for the
+      // lock's socket, checked just before: 3 beef burnt both, 29 coal in the chests, and the door step had no plank to
+      // put the socket's wall back with (the review of the Nov 29 fix))
+      let fuel = pieces !== undefined ? await fuelFor(ctx, keep, n).catch(() => undefined) : FUELS.find(f => (have.get(f) ?? 0) > 0);
+      if (!fuel && pieces === undefined) {
         // the stash puts the coal and the logs away: fetch some back (it sat at 7 health with raw fish and no fuel)
         const stored = chestTotals(ctx.world);
         const want = FUELS.find(f => (stored[f] ?? 0) > 0);
@@ -266,7 +443,7 @@ export async function gatherFood(ctx: GoalContext, target: number, useChests: bo
       try {
         await oreAside(ctx);
       } catch (e) {
-        ctx.progress(`could not cook ${raw}: ${(e as Error).message}`);
+        couldNot(`could not cook ${raw}: ${(e as Error).message}`);
         return;
       }
       const r = await ctx.act('smelt-item', { ...landmarks.furnace, inputItem: raw, inputCount: n, fuelItem: fuel, takeOutput: true, timeoutMs: n * 10_500 + 15_000 });
@@ -274,11 +451,19 @@ export async function gatherFood(ctx: GoalContext, target: number, useChests: bo
       // cooked means the raw meat went: "input slot is occupied" is no error, and counted as done the food goal
       // "cooked 2 beef; cooked 2 chicken" every 30 s for two hours, the same 4 raw pieces, the bot at 0 food points
       const left = have.get(raw) ?? 0;
-      if (left < n) say(`cooked ${n - left} ${raw}`);
-      else ctx.progress(`could not cook ${raw}: ${r.text.slice(0, 120)}`);
+      if (left < carried) { say(`cooked ${carried - left} ${raw}`); cookLeft -= carried - left; }
+      else couldNot(`could not cook ${raw}: ${r.text.slice(0, 120)}`);
+      if (pieces !== undefined && (enough() || cookLeft <= 0)) return;
     }
   };
   if (!enough()) await cook();
+
+  // the home's cook ends at the furnace: the farm, the fishing and the hunt are the food goal's, out of the yard
+  if (pieces !== undefined) {
+    const points = readyFoodPoints(have);
+    if (!did.length) throw new Error(enough() ? `carrying ${points} food points already` : `nothing to cook: no raw food carried, nor in the chests as last seen (carrying ${points} points)`);
+    return `${did.join('; ')}; now carrying ${points} food points`;
+  }
 
   // the rest means going out: by day only
   const day = (await ctx.status()).timeOfDay ?? 0;

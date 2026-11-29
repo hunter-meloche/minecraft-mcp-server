@@ -4,7 +4,7 @@ import os from 'os';
 import path from 'path';
 import { farm, furnaceLine, kit, lightArea, lights, packOres, packPlan, PACK_KEEP, smelt, sortStorage, stash, stashKeep, stashList, stock, outsideBy, stockShort, toTheWoods, firstChest } from '../../src/client/brain/chores.js';
 import { stashPlan } from '../../src/client/brain/kit.js';
-import { food, makeRod, readyFoodPoints } from '../../src/client/brain/food.js';
+import { cook, food, makeRod, readyFoodPoints } from '../../src/client/brain/food.js';
 import type { Goal, GoalContext, Snapshot } from '../../src/client/brain/goals.js';
 import type { WorldMemory } from '../../src/client/brain/memory.js';
 import type { ClientRuntime, InventoryItem } from '../../src/client/tools.js';
@@ -14,8 +14,8 @@ import { enchantRoom } from '../../src/client/brain/blueprints.js';
 import { tidyGoal } from '../../src/client/brain/tidy.js';
 import { repairGoal } from '../../src/client/brain/repair.js';
 import { signsGoal } from '../../src/client/brain/signs.js';
-import { EVENING_AT } from '../../src/client/brain/work.js';
-import { Brain } from '../../src/client/brain/brain.js';
+import { EVENING_AT, TRIP_URGENCY } from '../../src/client/brain/work.js';
+import { Brain, SURVIVAL } from '../../src/client/brain/brain.js';
 import { NEAR_HOME } from '../../src/client/brain/pockets.js';
 import { smeltsPerFuel } from '../../src/tools/furnace-tools.js';
 
@@ -1618,4 +1618,164 @@ test('pack: takes nine stacks, crafts 64 blocks at the table, and puts back only
   t.is(inv.get('redstone'), 5);
   // ran just now: not again for a while
   t.is(packOres.wants(snap(gear()), w), null);
+});
+
+// ---- the cook round: a ready stock of cooked food in the chests (live Nov 29 01:51Z: PREP short of food, 970 raw stored) ----
+
+test('cook: the chests\' ready food under 64, raw food in them, the furnace to spare, by day at home: one batch of the raw kind that cooks into the most, in coal\'s lots of 8; never with no raw food stored, nor while the furnace is the smelt\'s for now', (t) => {
+  const w = (chest: Record<string, number>, over: Partial<WorldMemory> = {}) => world({ chestItems: { '1,64,0': chest }, lastDone: { furnace: NOW }, ...over });
+  const s = snap(gear(), { now: NOW });
+  // as live: a few cooked fish (3 cooked cod here, 15 points) beside 260 raw beef and 260 raw cod; the beef first (8 a
+  // piece cooked against the cod's 5), 49 short is 7 of it, a coal's 8
+  t.is(cook.wants(s, w({ cooked_cod: 3, beef: 260, cod: 260, coal: 29 })), '15 food points of ready food in the chests (keep 64): 8 beef to cook');
+  // cod alone: 10 pieces, two coals' lots, a batch at most
+  t.is(cook.wants(s, w({ cooked_cod: 3, cod: 260, coal: 29 })), '15 food points of ready food in the chests (keep 64): 16 cod to cook');
+  // stocked: no batch
+  t.is(cook.wants(s, w({ cooked_beef: 8, beef: 260, coal: 29 })), null);
+  t.like(cook.declines!(s, w({ cooked_beef: 8, beef: 260, coal: 29 })), { cause: 'stocked' });
+  // no raw food in the chests: never runs
+  t.is(cook.wants(s, w({ cooked_cod: 3, coal: 29 })), null);
+  t.regex(cook.declines!(s, w({ cooked_cod: 3, coal: 29 }))?.text ?? '', /no raw food in them to cook/);
+  // the smelt's load with longer to go (the 33 raw gold of 01:50Z, 5 minutes): no hold, it comes out of the way for the
+  // batch (review: held by any load, the round never ran: the gold went in 59 times from Nov 28 10:47Z, never a gap),
+  // with ore carried for the next load too, and with 2 slots more for the gold and its ingots
+  const gold = (ago: number, count = 33) => w({ beef: 260, coal: 29 }, { furnaceLoad: { item: 'raw_gold', count, at: NOW - ago } });
+  t.is(cook.wants(s, gold(60_000)), '0 food points of ready food in the chests (keep 64): 8 beef to cook');
+  t.is(cook.wants(snap([...gear(), { slot: 20, name: 'raw_gold', count: 13 }], { now: NOW }), gold(60_000)), '0 food points of ready food in the chests (keep 64): 8 beef to cook');
+  t.is(cook.wants({ ...s, slotsUsed: 32 }, gold(60_000)), null);
+  t.like(cook.declines!({ ...s, slotsUsed: 32 }, gold(60_000)), { cause: 'pockets' });
+  t.truthy(cook.wants({ ...s, slotsUsed: 31 }, gold(60_000)));
+  // the furnace the smelt's for now: its load done within 2 minutes (let finish: the smelt takes it out and loads the
+  // next), cooked and not taken out, a cook's own batch cut at the furnace, or ore carried home for it with it free
+  t.is(cook.wants(s, gold(33 * 10_500 - 60_000)), null);
+  t.regex(cook.declines!(s, gold(33 * 10_500 - 60_000))?.text ?? '', /the furnace is cooking 6 raw_gold, done about .*\(the smelt's first\)$/);
+  t.is(cook.wants(s, gold(33 * 10_500 + 60_000)), null);
+  t.regex(cook.declines!(s, gold(33 * 10_500 + 60_000))?.text ?? '', /the furnace's 33 raw_gold cooked, to take out \(the smelt's first\)$/);
+  t.is(cook.wants(s, w({ beef: 260, coal: 29 }, { furnaceLoad: { item: 'beef', count: 16, at: NOW - 10_000 } })), null);
+  t.is(cook.wants(snap([...gear(), { slot: 20, name: 'raw_gold', count: 9 }], { now: NOW }), w({ beef: 260, coal: 29 })), null);
+  // no fuel carried or stored; at night; away from home
+  t.is(cook.wants(s, w({ beef: 260 })), null);
+  t.is(cook.wants(snap(gear(), { now: NOW, activity: 'rest', timeOfDay: 13_000 }), w({ beef: 260, coal: 29 })), null);
+  t.is(cook.wants(snap(gear(), { now: NOW, distHome: 40 }), w({ beef: 260, coal: 29 })), null);
+});
+
+test('cook: a load of the smelt\'s found cooking at the look in (gone in since the snapshot) with longer to go comes out of the way, back in the pockets as its next load, and the batch goes in; one done within 2 minutes is left in there: no batch, no raw food out of the chests', async (t) => {
+  const run = async (gold: number) => {
+    const items: InventoryItem[] = [...gear()];
+    const h = homeGame(items, { now: NOW }, { beef: 40, coal: 10 });
+    Object.assign(h.f, { input: { name: 'raw_gold', count: gold }, fuel: { name: 'coal', count: 3 }, at: NOW });
+    const w = world({ chestItems: { '1,64,0': { beef: 40, coal: 10 } }, lastDone: { furnace: NOW } });
+    return { h, w, text: await cook.run(h.ctx(snap(items, { now: NOW }), w)) };
+  };
+  // 20 raw gold, 3.5 minutes
+  const long = await run(20);
+  t.regex(long.text, /^the smelt's 20 raw_gold out of the way, carried for its next load; took 8 beef out of the chests; cooked 8 beef, 8 cooked_beef into the chests; 64 food points/);
+  t.is(long.h.carried('raw_gold'), 20);
+  t.deepEqual(smelts(long.h.acts), [['beef', 8, true]]);
+  t.is(long.h.f.input, null);
+  t.is(long.w.furnaceLoad, undefined, 'the furnace empty: the gold carried is the smelt\'s next load');
+  // 6 raw gold, a minute
+  const near = await run(6);
+  t.regex(near.text, /the furnace is cooking 6 raw_gold: the smelt's, no batch now$/);
+  t.deepEqual(near.h.acts.map(([n]) => n), []);
+  t.like(near.h.f.input, { name: 'raw_gold', count: 6 });
+});
+
+test('cook: its batch is the furnace\'s load while it cooks (a run cut at the furnace leaves the smelt\'s ore waiting for it, not refused at the input); with the chests full it fails, not cook a batch into the pockets again at once', async (t) => {
+  const g = { now: NOW };
+  const items: InventoryItem[] = [...gear()];
+  const h = homeGame(items, g, { beef: 40, coal: 10 });
+  const w = world({ chestItems: { '1,64,0': { beef: 40, coal: 10 } }, lastDone: { furnace: NOW } });
+  // cut as it stands at the furnace: the beef in, cooking on its own
+  const cut = { ...h.ctx(snap(items, { now: NOW }), w), act: async (tool: string, a: Record<string, unknown> = {}) => {
+    if (tool !== 'smelt-item') return h.act(tool, a);
+    await h.act(tool, { ...a, takeOutput: false });
+    throw new Error('aborted');
+  } } as unknown as GoalContext;
+  await t.throwsAsync(cook.run(cut), { message: 'aborted' });
+  t.like(w.furnaceLoad, { item: 'beef', count: 8 });
+  const ore = snap([...gear(), { slot: 20, name: 'raw_gold', count: 9 }, { slot: 21, name: 'coal', count: 2 }], { now: NOW + 30_000 });
+  t.is(smelt.wants(ore, w), null, 'the gold waits for the beef');
+  // (its time up, the gold goes in: the smelt's run takes the cooked beef out first, collectFurnace)
+  t.is(smelt.wants({ ...ore, now: NOW + 9 * 10_500 }, w), '9 raw_gold to smelt');
+  // the chests full: cooked, none of it put away
+  const items2: InventoryItem[] = [...gear()];
+  const h2 = homeGame(items2, { now: NOW }, { beef: 40, coal: 10 });
+  const w2 = world({ chestItems: { '1,64,0': { beef: 40, coal: 10 } }, lastDone: { furnace: NOW } });
+  const full = { ...h2.ctx(snap(items2, { now: NOW }), w2), act: async (tool: string, a: Record<string, unknown> = {}) =>
+    (tool === 'store-in-chest' ? { ok: true, text: `Stored 0 ${a.item} in the chest (the chest is full)` } : h2.act(tool, a)) } as unknown as GoalContext;
+  await t.throwsAsync(cook.run(full), { message: /cooked 8 beef, 0 cooked_beef into the chests: the chests took none of it$/ });
+});
+
+test('cook at home (the brain over the home in kind): one batch of the chests\' beef cooked and put in the chests, then stocked; with a little raw gold carried home the smelt loads it first, the load done within 2 minutes is let finish and taken out whole, and the batch goes after', async (t) => {
+  const t0 = Date.UTC(2026, 10, 29, 1, 0, 0);
+  const r = brainAtHome({ t0, items: [...gear()], at: BY_CHEST, chest: { beef: 40, coal: 10 }, mem: { lastDone: { furnace: t0, stash: t0 } }, goals: [smelt, cook] });
+  await r.until(t0 + 4 * 60_000);
+  t.deepEqual(r.runs(), [
+    'start cook: 0 food points of ready food in the chests (keep 64): 8 beef to cook',
+    'done cook: took 8 beef out of the chests; cooked 8 beef, 8 cooked_beef into the chests; 64 food points of ready food in the chests (keep 64)'
+  ]);
+  t.deepEqual(smelts(r.h.acts), [['beef', 8, true]]);
+  t.is(r.h.carried('cooked_beef'), 0, 'the cooked food in the chests, not carried');
+  t.is(r.brain.worldMemory()?.chestItems?.['2,64,-3']?.cooked_beef, 8);
+  r.done();
+  // 9 raw gold carried home: the smelt's load first (loads and goes), 95 s, and the batch only once it is out. (The
+  // furnace is 12 from home here, past both rounds' reach: the bot's other rounds walk it back by home, as `homeward` does.)
+  const homeward: Goal = {
+    name: 'homeward', priority: 1, timeoutMs: 60_000, retryMs: 1000, wants: s => (s.distHome > NEAR_HOME ? 'by the furnace' : null),
+    run: async ctx => { await ctx.act('move-to-position', { ...BY_CHEST, range: 1 }); return 'back by home'; }
+  };
+  const q = brainAtHome({ t0, items: [...gear(), { slot: 20, name: 'raw_gold', count: 9 }], at: BY_CHEST, chest: { beef: 40, coal: 10 }, mem: { lastDone: { furnace: t0, stash: t0 } }, goals: [smelt, cook, homeward] });
+  await q.until(t0 + 6 * 60_000);
+  t.deepEqual(q.runs().filter(l => !/homeward/.test(l)), [
+    'start smelt: 9 raw_gold to smelt',
+    'done smelt: loaded 9 raw_gold (2 coal), done about T',
+    'start smelt: the furnace\'s 9 raw_gold cooked: to take out',
+    'done smelt: took 9 gold_ingot out of the furnace',
+    'start cook: 0 food points of ready food in the chests (keep 64): 8 beef to cook',
+    'done cook: took 8 beef out of the chests; cooked 8 beef, 8 cooked_beef into the chests; 64 food points of ready food in the chests (keep 64)'
+  ]);
+  t.is(q.h.carried('gold_ingot'), 9);
+  t.deepEqual(smelts(q.h.acts), [['raw_gold', 9, false], ['beef', 8, true]]);
+  q.done();
+});
+
+test('cook with the ore coming in all day (review: the smelt loaded raw gold 59 times from Nov 28 10:47Z to Nov 29 02:31Z with no gap, 13 carried for the next load between, and a round held by any load never ran): the batch goes between two loads, the gold cooking out of the way and back in the pockets, none of it lost, and the smelt loads it again after', async (t) => {
+  const t0 = Date.UTC(2026, 10, 29, 1, 0, 0);
+  // the gold's flow in kind: whenever the bot carries none, 40 more come home (the project's, a trip's)
+  const inflow: Goal = {
+    name: 'gold home', priority: 40, timeoutMs: 60_000, retryMs: 1000, wants: s => (s.counts.get('raw_gold') ? null : 'no raw gold carried'),
+    run: async ctx => { await ctx.act('take-from-chest', { ...CHEST_AT, item: 'raw_gold', count: 40 }); return 'took 40 raw_gold'; }
+  };
+  const homeward: Goal = {
+    name: 'homeward', priority: 1, timeoutMs: 60_000, retryMs: 1000, wants: s => (s.distHome > NEAR_HOME ? 'by the furnace' : null),
+    run: async ctx => { await ctx.act('move-to-position', { ...BY_CHEST, range: 1 }); return 'back by home'; }
+  };
+  const chest: Record<string, number> = { beef: 40, coal: 30, raw_gold: 400 };
+  const r = brainAtHome({ t0, items: [...gear()], at: BY_CHEST, chest, mem: { lastDone: { furnace: t0, stash: t0 } }, goals: [smelt, inflow, cook, homeward] });
+  await r.until(t0 + 15 * 60_000);
+  const runs = r.runs().filter(l => !/homeward|gold home/.test(l));
+  const cooked = runs.findIndex(l => /^done cook: .*the smelt's \d+ raw_gold out of the way, carried for its next load; took 8 beef out of the chests; cooked 8 beef, 8 cooked_beef into the chests/.test(l));
+  t.true(cooked > 0, runs.join('\n'));
+  t.true(runs.slice(0, cooked).some(l => /^done smelt: loaded \d+ raw_gold/.test(l)), 'a load in before it');
+  t.true(runs.slice(cooked).some(l => /^done smelt: loaded \d+ raw_gold/.test(l)), 'and the gold loaded again after');
+  t.false(runs.some(l => /^failed /.test(l)), runs.join('\n'));
+  // every piece of the gold where it was: carried, in the furnace, cooked, or still in the chest
+  const f = r.h.f;
+  const inFurnace = (f.input?.name === 'raw_gold' ? f.input.count : 0) + (f.output?.name === 'gold_ingot' ? f.output.count : 0);
+  t.is(r.h.carried('raw_gold') + r.h.carried('gold_ingot') + inFurnace + chest.raw_gold, 400);
+  r.done();
+});
+
+test('cook: ranked low among the home chores (under every survival goal, the smelt and a trip under way, over the work queue\'s rungs, which by day always want), it stops nothing, and the brain has it', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cook-'));
+  const brain = new Brain({ lastDeath: () => undefined } as unknown as ClientRuntime, { tickMs: 1e9, logFile: path.join(dir, 'brain.log'), memoryFile: path.join(dir, 'brain.json') });
+  const goals = (brain as unknown as { goals: Goal[] }).goals;
+  t.true(goals.includes(cook));
+  const p = (g: Goal) => g.priority;
+  for (const g of goals.filter(x => SURVIVAL.has(x.name))) t.true(p(g) > p(cook), g.name);
+  t.true(p(cook) < p(smelt) && p(cook) < TRIP_URGENCY);
+  t.true(goals.filter(g => g.name.startsWith('work: ')).every(g => p(g) < p(cook)));
+  t.false(cook.cuts!(snap(gear()), world()));
+  fs.rmSync(dir, { recursive: true, force: true });
 });

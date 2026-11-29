@@ -942,6 +942,33 @@ function charcoalLogs(s: Snapshot, world: WorldMemory): { name: string; count: n
   return best && best[1] >= 10 ? { name: best[0], count: best[1] } : undefined;
 }
 
+/**
+ * Least time a load of the smelt's must still have to cook for another goal's batch to go between (food.ts cook): one
+ * done sooner is let finish, and the smelt that takes it out loads the next at once, which the batch goes between.
+ */
+export const BETWEEN_MS = 2 * MINUTE;
+
+/**
+ * Why the home furnace is the smelt's now, for another goal's small batch (food.ts cook: the chests' raw food), or
+ * undefined when the batch may go: a load cooked and not yet taken out (the smelt's next run takes it out), one done
+ * within BETWEEN_MS, one that is no ore or logs (a cook's own batch, cut at the furnace: it cooks on); with nothing in
+ * it, raw ore carried home that it loads next, the chests' raw iron for the gear or logs for charcoal that it would
+ * load now. A load of ore or logs with longer to go is no hold: the batch takes it out of the way and back into the
+ * pockets as the smelt's next load (project.ts oreAside, as the food goal, PREP and the jobs do), and holds it the
+ * batch's few minutes. Held while any load was in, the round never ran: the smelt loaded raw gold 59 times from Nov 28
+ * 10:47Z to Nov 29 02:31Z, the furnace never once free, and the ore carried for its next load between (the review).
+ */
+export function furnaceBusy(s: Snapshot, world: WorldMemory): string | undefined {
+  const load = furnaceNow(world, s.now);
+  if (load && !load.left) return `the furnace's ${load.count} ${load.item} cooked, to take out`;
+  if (load) return !cooksInto(load.item) || load.doneAt - s.now < BETWEEN_MS ? `the furnace is cooking ${load.left} ${load.item}, done about ${hms(load.doneAt)}` : undefined;
+  const ore = Object.keys(ORES).find(o => (s.counts.get(o) ?? 0) > 0);
+  if (ore) return `${s.counts.get(ore)} ${ore} carried for the furnace`;
+  if (storedIronToSmelt(s, world) > 0) return 'raw iron in the chests to smelt for the gear';
+  if (charcoalLogs(s, world)) return 'logs to burn into charcoal';
+  return undefined;
+}
+
 /** What the bot carries, by name, as the inventory says now. */
 async function pocketCounts(ctx: GoalContext): Promise<Map<string, number>> {
   const out = new Map<string, number>();

@@ -48,7 +48,7 @@ export const LEAD_TIMEOUT_MS = 20 * 60_000;
 export const NO_LOOP_HOLD: ReadonlySet<string> = new Set(['villager care']);
 import { breakOut, fromGate, nearHome, onHomeLevel, returnIdle, shelterGoal, wake, type Decline, type Gate, type Goal, type GoalContext, type Snapshot } from './goals.js';
 import { outFromUnder, outOfPit } from './underyard.js';
-import { food, larder, recoverGoal, retreat } from './food.js';
+import { cook, food, larder, recoverGoal, retreat } from './food.js';
 import { farm, furnaceLine, kit, lights, packOres, smelt, sortStorage, stash, stock } from './chores.js';
 import { repairGoal } from './repair.js';
 import { readBox } from './milestones.js';
@@ -290,7 +290,7 @@ export class Brain {
   constructor(private rt: ClientRuntime, private opts: BrainOptions = {}) {
     this.memory = new BrainMemory(opts.memoryFile);
     const structures = this.structures;
-    this.goals = opts.goals ?? [wake, outFromUnder, outOfPit, breakOut, recoverGoal(() => rt.lastDeath()), smithDropsGoal, leaveNetherGoal(), retreat, outOfHallGoal, shelterGoal(), food, villagerCareGoal, homeSetGoal, regearGoal, kit, closeUpGoal, stash, storageGoal, goldGoal, smelt, larder, farm, structureGoal(structures, b => rt.protectBuilt(b), (c, r) => rt.builtNear(c, r)), missionGoal, bedGoal, yardGrowGoal, stock, deepTrip, repairGoal(rt), tidyGoal(rt), treeFarm, pens, caneRound, wartRound, enchantGoal, anvilGoal, brewGoal, this.withHolds(shellsGoal), hallChoresGoal, netherSparesGoal, lights, donateGoal, sortStorage, packOres, signsGoal, driftGoal(structures), projectGoal(TREE), ...workGoals(() => rt.lastDeath(), undefined, () => this.now()), returnIdle];
+    this.goals = opts.goals ?? [wake, outFromUnder, outOfPit, breakOut, recoverGoal(() => rt.lastDeath()), smithDropsGoal, leaveNetherGoal(), retreat, outOfHallGoal, shelterGoal(), food, villagerCareGoal, homeSetGoal, regearGoal, kit, closeUpGoal, stash, storageGoal, goldGoal, smelt, larder, cook, farm, structureGoal(structures, b => rt.protectBuilt(b), (c, r) => rt.builtNear(c, r)), missionGoal, bedGoal, yardGrowGoal, stock, deepTrip, repairGoal(rt), tidyGoal(rt), treeFarm, pens, caneRound, wartRound, enchantGoal, anvilGoal, brewGoal, this.withHolds(shellsGoal), hallChoresGoal, netherSparesGoal, lights, donateGoal, sortStorage, packOres, signsGoal, driftGoal(structures), projectGoal(TREE), ...workGoals(() => rt.lastDeath(), undefined, () => this.now()), returnIdle];
     this.now = opts.now ?? Date.now;
     this.tickMs = opts.tickMs ?? 5000;
     this.leaseMs = opts.leaseMs ?? 10 * 60_000;

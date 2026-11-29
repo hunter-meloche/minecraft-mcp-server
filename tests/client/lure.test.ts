@@ -10,6 +10,7 @@ import os from 'os';
 import path from 'path';
 import { variantOf } from '../../src/client/brain/village.js';
 import { out } from '../../src/client/brain/pockets.js';
+import { smeltsPerFuel } from '../../src/tools/furnace-tools.js';
 import { H, HOME, P, SMITHING, YARD_GATES, idOf, isOpen, key, yard, type Entry, type Pasture, type Villager, type YardOpts } from '../helpers/pasture.js';
 
 /**
@@ -404,6 +405,142 @@ test('E1 cobblestone at head height in the lane: cleared first (the bot\'s own s
   const s = await prepNow(q);
   t.true(s.prepared, s.text);
   t.not(peekFetch(q.world).trip?.gate.side, 'north', 'another gate');
+});
+
+/**
+ * PREP's food (the kit) at the live home (Nov 29 01:51Z): the bot's 32 bread swapped for 7 carrots (21 food points, of
+ * the 40 a ride wants), the home chest beside home holding `inside` as last seen and as it opens (chest.open,
+ * take-from-chest), the furnace at the live landmark with `load` in it (lit: the smelt's ore cooking) or empty, its fuel
+ * slot empty; smelt-item cooks the raw food it is given there and then, with the fuel it names as the tool puts it in:
+ * for all of the input (ceil(n / smeltsPerFuel)) as much as is carried, none carried nothing in, and only what that
+ * cooks taken (furnace.open, furnace.take). `burnt`: the fuel it put in, by name.
+ */
+const LARDER_CHEST = at(-551, 63, 2183), FURNACE = at(-542, 63, 2193);
+function larderAt(p: Pasture, inside: Record<string, number>, load?: { name: string; count: number }): { furnace: { input: { name: string; count: number } | null }; burnt: Record<string, number> } {
+  p.items = p.items.filter(i => i.name !== 'bread');
+  p.give('carrot', 7);
+  p.world.landmarks.chests = [{ ...LARDER_CHEST }];
+  p.world.landmarks.furnace = { ...FURNACE };
+  p.world.chestItems = { [key(LARDER_CHEST)]: { ...inside } };
+  if (load) p.world.furnaceLoad = { item: load.name, count: load.count, at: p.now() };
+  const furnace = { input: load ? { ...load } : null as { name: string; count: number } | null };
+  p.on.call['chest.open'] = () => ({ items: { ...inside }, stacks: [], free: 20, slots: 27 });
+  p.on.act['take-from-chest'] = a => {
+    const item = String(a.item), n = Math.min(Number(a.count), inside[item] ?? 0);
+    inside[item] = (inside[item] ?? 0) - n;
+    if (n > 0) p.give(item, n);
+    return { ok: true, text: `Took ${n} ${item} from the chest` };
+  };
+  p.on.call['furnace.open'] = () => ({ open: true, input: furnace.input && { ...furnace.input }, fuel: null, output: null, lit: !!furnace.input });
+  p.on.call['furnace.take'] = a => {
+    const took = a.slot === 'input' ? furnace.input : null;
+    if (took) { p.give(took.name, took.count); furnace.input = null; }
+    return { took };
+  };
+  const burnt: Record<string, number> = {};
+  p.on.act['smelt-item'] = a => {
+    if (furnace.input) return { ok: true, text: `Furnace input slot is occupied by ${furnace.input.name}` };
+    const raw = String(a.inputItem), fuel = String(a.fuelItem), n = Math.min(Number(a.inputCount), p.count(raw));
+    if (!n) return { ok: true, text: `Couldn't find any item matching '${raw}' in inventory` };
+    const put = Math.min(Math.ceil(n / smeltsPerFuel(fuel)), p.count(fuel));
+    if (!put) return { ok: true, text: `Couldn't find any fuel item matching '${fuel}' in inventory` };
+    const cooks = Math.min(n, Math.floor(put * smeltsPerFuel(fuel)));
+    p.take(fuel, put);
+    burnt[fuel] = (burnt[fuel] ?? 0) + put;
+    p.take(raw, cooks);
+    p.give(`cooked_${raw}`, cooks);
+    return { ok: true, text: `Smelted ${cooks} cooked_${raw}` };
+  };
+  return { furnace, burnt };
+}
+
+test('PREP short of ready food (live Nov 29 01:51Z: "short of food: 21 food points of ready food carried, 40 wanted", 260 raw beef stored): the chests\' raw beef cooked at the home furnace in the evening, as much as the ride takes, and the trip prepared', async (t) => {
+  const p = homestead();
+  larderAt(p, { beef: 260, coal: 29 });
+  const r = await prepNow(p);
+  t.true(r.prepared, r.text);
+  // 21 + 3 x 8 = 45: three of the beef, cooked, no more
+  t.is(p.count('cooked_beef'), 3);
+  t.is(p.count('beef'), 0);
+  t.deepEqual(p.log.filter(e => e.kind === 'act' && e.name === 'smelt-item').map(e => [e.params.inputItem, e.params.inputCount, e.params.takeOutput]), [['beef', 3, true]]);
+  t.true(p.log.filter(e => e.name === 'smelt-item').every(e => e.tod <= 12_300), 'cooked within PREP\'s hours');
+});
+
+test('PREP\'s cook with the smelt\'s 33 raw gold cooking in the furnace (01:50Z): the gold out of the way and back in the pockets, never thrown, the beef cooked, the trip prepared; the smelt loads the gold again after', async (t) => {
+  const p = homestead();
+  const { furnace } = larderAt(p, { beef: 260, coal: 29 }, { name: 'raw_gold', count: 33 });
+  const r = await prepNow(p);
+  t.true(r.prepared, r.text);
+  t.is(p.count('raw_gold'), 33, 'all the gold back in the pockets');
+  t.is(furnace.input, null);
+  t.is(p.count('cooked_beef'), 3);
+  t.false(p.log.some(e => e.kind === 'act' && /drop|toss|throw/.test(e.name)), 'nothing thrown');
+  t.is(p.world.furnaceLoad, undefined, 'the smelt\'s load forgotten: the gold carried is its next');
+});
+
+test('PREP\'s cook falls short (2 raw beef in the chests) or has no time left (12200, PREP\'s end 12300): declined, the line saying what the cook did', async (t) => {
+  const p = homestead();
+  larderAt(p, { beef: 2, coal: 29 });
+  const r = await prepNow(p);
+  t.false(r.ok);
+  t.regex(r.text, /^not prepared: short of food: 37 food points of ready food carried, 40 wanted \(the cook: took 2 beef; cooked 2 beef\)$/);
+  t.is(p.count('cooked_beef'), 2);
+  // late: the furnace not started for a cook that would run past PREP's hours
+  const q = homestead({ tod: 12_200 });
+  larderAt(q, { beef: 260, coal: 29 });
+  const u = await prepNow(q);
+  t.false(u.ok);
+  t.regex(u.text, /short of food: 21 food points of ready food carried, 40 wanted \(the cook: no time to cook by 12300\)$/);
+  t.false(q.log.some(e => e.name === 'smelt-item' || (e.name === 'take-from-chest' && e.params.item === 'beef')), 'nothing raw out, nothing cooked');
+});
+
+/** The bot's planks as the stash leaves them at home: the kit's 2 of the lock's socket wood (oak, the hall's) and no more, and no coal carried. */
+const kitPlanks = (p: Pasture, n = 2) => { p.items = p.items.filter(i => !/_planks$|^coal$/.test(i.name)); p.give('oak_planks', n); };
+
+test('PREP\'s cook burns none of the socket\'s 2 planks (review of the Nov 29 fix: the first fuel carried, they went for 3 beef, PREP prepared, and the door step had no plank to put the socket\'s wall back with): the chests\' coal fetched for the lot; with no coal anywhere no cook, and PREP declines on its food, the planks kept', async (t) => {
+  const p = homestead();
+  const { burnt } = larderAt(p, { beef: 260, coal: 29 });
+  kitPlanks(p);
+  const r = await prepNow(p);
+  t.true(r.prepared, r.text);
+  t.is(p.count('oak_planks'), 2, 'the socket\'s planks still carried');
+  t.deepEqual(burnt, { coal: 1 });
+  t.is(p.count('cooked_beef'), 3);
+  const q = homestead();
+  const none = larderAt(q, { beef: 260 }).burnt;
+  kitPlanks(q);
+  const u = await prepNow(q);
+  t.false(u.ok);
+  t.regex(u.text, /short of food: 21 food points of ready food carried, 40 wanted \(the cook: took 3 beef; no fuel to cook with\)$/);
+  t.is(q.count('oak_planks'), 2);
+  t.deepEqual(none, {});
+});
+
+test('PREP\'s cook with no coal anywhere burns the one plank past the socket\'s 2 and, as the tool puts fuel in for all of the input, one of the 2 (fuelFor\'s last resort, what is carried): the planks after the food, made good from the chests, or PREP declines on them; never prepared with 1', async (t) => {
+  const p = homestead();
+  const { burnt } = larderAt(p, { beef: 260, oak_planks: 10 });
+  kitPlanks(p, 3);
+  const r = await prepNow(p);
+  t.true(r.prepared, r.text);
+  t.deepEqual(burnt, { oak_planks: 2 });
+  t.true(p.count('oak_planks') >= 2, `${p.count('oak_planks')} oak_planks carried`);
+  t.is(p.count('cooked_beef'), 3);
+  const q = homestead();
+  const lone = larderAt(q, { beef: 260 }).burnt;
+  kitPlanks(q, 3);
+  const u = await prepNow(q);
+  t.false(u.ok);
+  t.regex(u.text, /^not prepared: short of 2 oak_planks for the lock's socket$/);
+  t.deepEqual(lone, { oak_planks: 2 });
+});
+
+test('PREP counts a food carried in two stacks whole (9 bread as 5 and 4: 45 points): a Map of the stacks kept the last, 20, and declined "short of food" while the top-up, counting them all, had enough and took nothing', async (t) => {
+  const p = homestead();
+  p.items = p.items.filter(i => i.name !== 'bread');
+  p.items.push({ slot: 3, name: 'bread', count: 5 }, { slot: 9, name: 'bread', count: 4 });
+  const r = await prepNow(p);
+  t.true(r.prepared, r.text);
+  t.false(p.said.some(x => /short of food/.test(x)), p.said.join('\n'));
 });
 
 test('B15 PREP cut after the kit goes on from the lifts (the reads and the kit before 9000, the lifts at 9500, nothing read twice); cut inside the lifts: not prepared, finished at dawn', async (t) => {

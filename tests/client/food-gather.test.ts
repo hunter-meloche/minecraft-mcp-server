@@ -254,3 +254,81 @@ test('gatherFood from the chests: takes a few meals past the target, so the firs
   t.false(inv.has('beef'), 'no raw meat taken once past the target');
   t.deepEqual(opened, ['1'], 'one chest opened: no walk to the next one');
 });
+
+/**
+ * The home's cook (gatherFood's `{ cook }`): two chests, the first remembered with no food in it, the second with raw
+ * beef and fish and no ready food; smelt-item cooks at once. `inv`: the pockets.
+ */
+function homeCookCtx(inv: Map<string, number>, acts: string[], opened: string[]) {
+  const stone = { x: 1, y: 64, z: 0 }, larder = { x: 3, y: 64, z: 0 };
+  const inside: Record<string, Record<string, number>> = { '1,64,0': { cobblestone: 64 }, '3,64,0': { beef: 260, cod: 100 } };
+  const world = { landmarks: { chests: [stone, larder], farmland: [{ x: 5, y: 63, z: 5 }], furnace: { x: 2, y: 64, z: 0 } }, leash: 96, zones: {}, chestItems: structuredClone(inside) } as unknown as WorldMemory;
+  const s = { now: 10 * 60 * 60_000, food: 20, health: 20, home: { x: 0, y: 64, z: 0, dimension: 'overworld' }, counts: inv, position: { x: 0, y: 64, z: 0 } } as unknown as Snapshot;
+  const ctx = {
+    s, world, signal: new AbortController().signal, progress: () => undefined,
+    // by day: the food goal's gather would go on to the farm and the hunt
+    status: async () => ({ timeOfDay: 2000 }),
+    call: (async (m: string, a: Record<string, number> = {}) => {
+      if (m === 'inventory') return { items: [...inv].map(([name, count], slot) => ({ slot, name, count })) };
+      if (m === 'chest.open') { opened.push(`${a.x}`); return { items: { ...inside[`${a.x},${a.y},${a.z}`] }, stacks: [], free: 10, slots: 27 }; }
+      if (m === 'furnace.open') return { open: true, input: null, fuel: null, output: null, lit: false };
+      if (m === 'world.entities') return { entities: [0, 1, 2].map(i => ({ id: 9 + i, name: 'cow', category: 'creature', distance: 20, position: { x: 20, y: 64, z: i } })) };
+      return {};
+    }) as GoalContext['call'],
+    act: async (tool: string, a: Record<string, unknown> = {}) => {
+      acts.push(`${tool}${a.item ? ` ${a.item} ${a.count}` : a.inputItem ? ` ${a.inputItem} ${a.inputCount}` : ''}`);
+      if (tool === 'take-from-chest') {
+        const item = String(a.item), n = Number(a.count), there = inside[`${a.x},${a.y},${a.z}`];
+        inv.set(item, (inv.get(item) ?? 0) + n);
+        there[item] -= n;
+        return { ok: true, text: `Took ${n} ${item}` };
+      }
+      if (tool === 'smelt-item') {
+        const raw = String(a.inputItem), n = Number(a.inputCount);
+        inv.set(raw, (inv.get(raw) ?? 0) - n);
+        if (!inv.get(raw)) inv.delete(raw);
+        inv.set(`cooked_${raw}`, (inv.get(`cooked_${raw}`) ?? 0) + n);
+        return { ok: true, text: `Smelted ${n} cooked_${raw}` };
+      }
+      return { ok: true, text: 'ok' };
+    }
+  } as unknown as GoalContext;
+  return { ctx, world };
+}
+
+test('gatherFood\'s home cook (PREP\'s, { cook }): the chests\' raw food, only as much as cooks into the rest of the target, cooked at the home furnace; no farm, fishing or hunt after, and no walk to a chest with no food in it', async t => {
+  // live Nov 29 01:51Z: PREP's top-up from the chests' ready food left it at 21 of 40, with 260 raw beef stored
+  const inv = new Map<string, number>([['carrot', 7], ['coal', 3]]);
+  const acts: string[] = [], opened: string[] = [];
+  const { ctx } = homeCookCtx(inv, acts, opened);
+  const text = await gatherFood(ctx, 40, true, { cook: 16 });
+  // 21 + 3 x 8 = 45: three beef, the best the chest holds cooked (cod is 5 a piece)
+  t.deepEqual(acts, ['take-from-chest beef 3', 'smelt-item beef 3'], text);
+  t.is(inv.get('cooked_beef'), 3);
+  t.deepEqual(opened, ['3'], 'the chest with no food in it as remembered not walked to');
+  t.regex(text, /^took 3 beef; cooked 3 beef; now carrying 45 food points$/);
+});
+
+test('gatherFood\'s home cook: no more pieces than it has time for (each is 10 s at the furnace), and the raw carried cooks first, only what the target takes of it: short, it says what it cooked', async t => {
+  const inv = new Map<string, number>([['carrot', 7], ['coal', 3]]);
+  const acts: string[] = [], opened: string[] = [];
+  const { ctx } = homeCookCtx(inv, acts, opened);
+  const text = await gatherFood(ctx, 40, true, { cook: 2 });
+  t.deepEqual(acts, ['take-from-chest beef 2', 'smelt-item beef 2'], text);
+  t.regex(text, /cooked 2 beef; now carrying 37 food points$/);
+  // 30 raw beef carried from the pens' cull: 3 of them go in (19 short), not all 30 (5 minutes at the furnace), and
+  // no chest is opened for more
+  const inv2 = new Map<string, number>([['carrot', 7], ['coal', 3], ['beef', 30]]);
+  const acts2: string[] = [], opened2: string[] = [];
+  const { ctx: ctx2 } = homeCookCtx(inv2, acts2, opened2);
+  await gatherFood(ctx2, 40, true, { cook: 16 });
+  t.deepEqual(acts2, ['smelt-item beef 3']);
+  t.deepEqual(opened2, []);
+  t.is(inv2.get('beef'), 27);
+  // no time at all: the chests' ready food only, nothing raw out, and it says there was nothing to cook
+  const inv3 = new Map<string, number>([['carrot', 7]]);
+  const acts3: string[] = [], opened3: string[] = [];
+  const { ctx: ctx3 } = homeCookCtx(inv3, acts3, opened3);
+  await t.throwsAsync(gatherFood(ctx3, 40, true, { cook: 0 }), { message: /nothing to cook/ });
+  t.false(acts3.some(a => /beef|cod/.test(a)), acts3.join(', '));
+});
