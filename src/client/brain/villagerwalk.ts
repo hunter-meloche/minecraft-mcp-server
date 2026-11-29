@@ -737,6 +737,14 @@ export const HOP_NODES = 600;
 export const RIVAL_R = 56;
 /** No cell the game reaches within this of a spot and cannot leave again (an employed villager strolls ~9 from its block [B]). */
 export const TRAP_R = 10;
+/**
+ * How far below where a villager stands its stroll's end lies at most [B: 26.3's LandRandomPos]: a cell picked 7 up or
+ * down of its own at most (VillageBoundRandomStroll's 10 across and 7, the IDLE hours) or 6 (StrollAroundPoi's 8 and 6,
+ * at work, begun within 4 of its block's middle), and a cell picked in a solid block lifted up out of it, never down.
+ */
+export const STROLL_DOWN = 7;
+const POI_STROLL_DOWN = 6;
+const POI_STROLL_R = 4;
 /** The first lure within this many lead path cells of a candidate. */
 export const FIRST_PATH = 24;
 /** A lure never goes down again in a cell it stood in this recently: the game's retry backoff grows 2-20 s a miss [B]. */
@@ -784,6 +792,12 @@ export interface WalkOpts {
    * staircase the bot's walks left by the west gate was how villager 2 left the yard on Nov 25)
    */
   yard?: YardGround;
+  /**
+   * The portal's ring as it stands whole (its zone's box): to the lead rules a portal inside it is no hazard to a stand
+   * outside it, the fence and its shut gate hold the villager out (the 5 clear is the open portal's). Only for a ring
+   * that reads whole: yardWay passes it so (`ringGate`); a stand inside the box keeps the 5 clear
+   */
+  ringed?: Area;
 }
 
 /** Where a body stands: its feet's cell, and its feet's height `f` (the floor's collision top: 70.9375 on a path block at y 70). */
@@ -950,9 +964,10 @@ class View {
     }
     return undefined;
   }
-  /** A portal block within `r` of a column, between two heights. */
-  portal(x: number, z: number, r: number, y1: number, y2: number): Pos | undefined {
+  /** A portal block within `r` of a column, between two heights; none inside `skip` (a whole ring's box). */
+  portal(x: number, z: number, r: number, y1: number, y2: number, skip?: Area): Pos | undefined {
     for (let dz = -r; dz <= r; dz++) for (let dx = -r; dx <= r; dx++) {
+      if (skip && inArea(skip, { x: x + dx, z: z + dz })) continue;
       const y = this.col(x + dx, z + dz).portals.find(e => e >= y1 && e <= y2);
       if (y !== undefined) return { x: x + dx, y, z: z + dz };
     }
@@ -1087,7 +1102,9 @@ class Walker {
     if (!this.game) {
       const h = this.v.hurts(x, z, NEAR_HURT, Math.floor(f - EPS), Math.floor(f + BODY - EPS));
       if (h) return { why: 'hazard', at: h.at, what: h.what };
-      const p = this.v.portal(x, z, NEAR_PORTAL, y - NEAR_PORTAL, y + NEAR_PORTAL);
+      // (a portal fenced by a whole ring: no hazard from outside it, the way keeps off its gate instead: yardWay)
+      const ring = this.o.ringed && !inArea(this.o.ringed, at) ? this.o.ringed : undefined;
+      const p = this.v.portal(x, z, NEAR_PORTAL, y - NEAR_PORTAL, y + NEAR_PORTAL, ring);
       if (p) return { why: 'hazard', at: p, what: 'a portal' };
     }
     return { x, y, z, f };
@@ -1491,7 +1508,7 @@ export type Same = { ok: true } | { ok: false; at: Pos; from: Pos; what: string 
  */
 export function sameWay(g: Blocks, path: readonly Pos[], o: WalkOpts & { skip?: (c: Pos) => boolean } = {}): Same {
   const v = View.of(g, ...path.map(p => p.y));
-  return sameIn(new Walker(v, 'lead', { open: o.open, yard: o.yard }), new Walker(v, 'game', { open: o.open }), path, o.skip);
+  return sameIn(new Walker(v, 'lead', { open: o.open, yard: o.yard, ringed: o.ringed }), new Walker(v, 'game', { open: o.open }), path, o.skip);
 }
 
 function sameIn(lead: Walker, game: Walker, path: readonly Pos[], skip?: (c: Pos) => boolean): Same {
@@ -1531,6 +1548,13 @@ function sameIn(lead: Walker, game: Walker, path: readonly Pos[], skip?: (c: Pos
  * they find no way back from: a pit, a hollow behind a 2-3 high lip (villager 2 spent nine days at the bottom of a
  * sinkhole with two cows and a sheep, Nov 24), a 1 x 1 hole 2 deep. An employed villager strolls about 9 from its
  * block. Undefined: none. The way back may run 6 further out than `r`.
+ * Within `r` across the ground, not by the walk there: a stroll picks its end across the ground and then walks to it,
+ * round a wall or by a cave mouth 12 off (a walk measure let a spot 6 from a pit behind a wall pass, the Nov 28 replay).
+ * But no lower than a stroll ends (STROLL_DOWN): 7 below the cells the lure is worked from, 6 below one within 4 of
+ * its middle. The first dry trip's hop 6 (Nov 28) was refused for a cave at y 56-60 under the grass, 6 across the
+ * ground from the spot (-561, 69, 2218) and 9-13 below the cells it is worked from (y 69, the lowest within 4 of its
+ * middle 68): no stroll of a ward by that lure ends below 62. Only a stroll from by the lure is asked, as across the
+ * ground: one from where an earlier one ended is not.
  */
 export function trapNear(g: Blocks, at: Pos, r = TRAP_R, o: WalkOpts = {}): Pos | undefined {
   return trapIn(new Walker(View.of(g, at.y), 'game', { open: o.open }), at, r);
@@ -1557,13 +1581,32 @@ function trapIn(game: Walker, at: Pos, r: number): Pos | undefined {
   const queue: number[] = [];
   nodes.forEach((n, i) => { if (n.d === 0) { home[i] = true; queue.push(i); } });
   for (let q = 0; q < queue.length; q++) for (const i of back[queue[q]]) if (!home[i]) { home[i] = true; queue.push(i); }
+  const low = strollLow(nodes, at);
   let trap: { at: Pos; d: number } | undefined;
   nodes.forEach((n, i) => {
-    if (home[i]) return;
+    if (home[i] || n.s.y < low) return;
     const d = hdist({ x: n.s.x + 0.5, z: n.s.z + 0.5 }, mid);
     if (d <= r && (!trap || d < trap.d)) trap = { at: posOf(n.s), d };
   });
   return trap?.at;
+}
+
+/**
+ * The lowest cell a stroll of a villager by a lure at `at` ends in (STROLL_DOWN): 7 below a cell it works the lure from
+ * (the flood's starts), 6 below one whose body's middle can be within 4 of the lure's middle. Counted from the cell its
+ * feet's height is in, as the game counts (on a path block's 15/16 that is the path block's own, under the feet's cell).
+ */
+function strollLow(nodes: readonly { s: Stand; d: number }[], at: Pos): number {
+  const c = { x: at.x + 0.5, y: at.y + 0.5, z: at.z + 0.5 };
+  // (the body's middle stands 0.3 or more inside its cell: 0.6 wide)
+  const nearest = (lo: number, v: number) => Math.max(lo + 0.3, Math.min(lo + 0.7, v)) - v;
+  let low = Infinity;
+  for (const n of nodes) {
+    const under = Math.floor(n.s.f + EPS);
+    if (n.d === 0) low = Math.min(low, under - STROLL_DOWN);
+    if (Math.hypot(nearest(n.s.x, c.x), n.s.f - c.y, nearest(n.s.z, c.z)) < POI_STROLL_R) low = Math.min(low, under - POI_STROLL_DOWN);
+  }
+  return low;
 }
 
 /**
@@ -1598,7 +1641,7 @@ const hurtNear = (v: View, s: Pos, r = SPOT_HURT) => v.hurts(s.x, s.z, r, s.y - 
  */
 export function botStand(g: Blocks, at: Pos, path: readonly Pos[], from: Pos, o: WalkOpts = {}): Pos | undefined {
   const v = View.of(g, at.y, from.y), before = v.with(at, 'air');
-  const lead = new Walker(before, 'lead', { open: o.open, yard: o.yard });
+  const lead = new Walker(before, 'lead', { open: o.open, yard: o.yard, ringed: o.ringed });
   return botIn(lead, v, at, path, botWalk(lead, from));
 }
 
@@ -1720,19 +1763,20 @@ const SPOTS_TRIED = 40;
  * HOP_MIN or more nearer `toward`, such that the lure goes into it on a full block (not a path block or farmland: a
  * block set on them turns them to dirt; in the yard on its lawn or walk), with a cell the ward takes it from with no
  * thin block beside it, the bot's cell (botStand), sameWay (from the first hop whose way leaves the origin village's
- * area, `home`), no trap within TRAP_R, nothing that hurts within 4, the spot and every cell of the way FROM_ZONES off
- * others' builds, out of the `avoid` circles, and RIVAL_R off every free job site but the exempt ones (RivalOpts), and
- * not a cell a lure stood in within 20 s. `retrace` (the trip not committed): a way with no drop the ward cannot climb
- * back first; only when there is none, any: a `drop` deeper than RETRACE_DROP then says the trip is committed.
+ * area, `home`), no trap within TRAP_R (trapNear: none lower than a stroll ends), nothing that hurts within 4, the spot
+ * and every cell of the way FROM_ZONES off others' builds, out of the `avoid` circles, and RIVAL_R off every free job
+ * site but the exempt ones (RivalOpts), and not a cell a lure stood in within 20 s. `retrace` (the trip not committed): a
+ * way with no drop the ward cannot climb back first; only when there is none, any: a `drop` deeper than RETRACE_DROP
+ * then says the trip is committed.
  */
 export function hopSpot(g: Blocks, ward: Pos, toward: { x: number; z: number }, o: HopOpts): HopSpot | { why: string } {
   const base = View.of(g, ward.y, o.bot.y);
-  const plain = new Walker(base, 'lead', { open: o.open, yard: o.yard }), game = new Walker(base, 'game', { open: o.open });
+  const plain = new Walker(base, 'lead', { open: o.open, yard: o.yard, ringed: o.ringed }), game = new Walker(base, 'game', { open: o.open });
   const walk = botWalk(plain, o.bot);
   const passes = o.retrace ? [true, false] : [false];
   let why = '';
   for (const retrace of passes) {
-    const lead = retrace ? new Walker(base, 'lead', { open: o.open, yard: o.yard, retrace: true }) : plain;
+    const lead = retrace ? new Walker(base, 'lead', { open: o.open, yard: o.yard, ringed: o.ringed, retrace: true }) : plain;
     const r = hopIn(base, { lead, plain, game }, ward, toward, o, walk);
     if (!('why' in r)) return r;
     why = r.why;
@@ -1782,12 +1826,12 @@ export function firstSpot(g: Blocks, candidates: readonly Pos[], start: { x: num
   // candidate's own level only, 4.1's spot nearer the nearest after nobody came)
   const reach = o.path ?? FIRST_PATH;
   const base = View.of(g, o.bot.y, ...candidates.map(c => c.y));
-  const plain = new Walker(base, 'lead', { open: o.open, yard: o.yard }), game = new Walker(base, 'game', { open: o.open });
+  const plain = new Walker(base, 'lead', { open: o.open, yard: o.yard, ringed: o.ringed }), game = new Walker(base, 'game', { open: o.open });
   const walk = botWalk(plain, o.bot);
   const keep = keeperOf(o), marks = o.marks ?? [];
   let why = '';
   for (const retrace of o.retrace ? [true, false] : [false]) {
-    const lead = retrace ? new Walker(base, 'lead', { open: o.open, yard: o.yard, retrace: true }) : plain;
+    const lead = retrace ? new Walker(base, 'lead', { open: o.open, yard: o.yard, ringed: o.ringed, retrace: true }) : plain;
     const wl = { lead, plain, game };
     const froms = candidates.map(c => resolve(lead, c, game)).filter(isStand).filter(s => !keep(s));
     if (!froms.length) { why = 'no candidate stands where a way starts'; continue; }
@@ -1865,33 +1909,79 @@ export function gateLane(gate: Pos, side: HomeSide): Pos[] {
   return out;
 }
 
-export interface YardWayOpts extends WalkOpts {
-  /** the portal's ring (its zone's box): the way keeps 5 off its fence */
+/** (`ringed` is yardWay's own, from `ring` and `ringGate`) */
+export interface YardWayOpts extends Omit<WalkOpts, 'ringed'> {
+  /**
+   * the portal's ring (its zone's box). Alone: the way keeps 5 off its fence, and the lead rules 5 clear of the portal
+   * in it, the open portal's rule (a ring not known whole is none)
+   */
   ring?: Area;
+  /**
+   * the ring's gate (ringPlanOf's `gate`), given with `ring` once the ring is READY (ringReady says nothing): the ring
+   * whole, the way keeps 5 off its gate and the gate's lane (the gate and RING_LANE out) and 1 off its fence, and the
+   * portal inside it is no hazard to a stand outside (WalkOpts `ringed`). The ring is read again on the ground here:
+   * a post gone, the gate open or not read, the gate off the box's sides, and it is the rule of `ring` alone
+   */
+  ringGate?: Pos;
 }
 export type YardWay = { ok: true; cells: Pos[]; len: number; drop: number; reach: Pos } | { ok: false; at: Pos; text: string; why?: Why };
 
-/** How far the yard's way keeps from the portal's ring. */
+/** How far the yard's way keeps from the portal's ring not known whole; from a whole ring's gate and its lane; from its fence. */
 const RING_OFF = 5;
+const RING_GATE_OFF = 5;
+const RING_FENCE_OFF = 1;
+/** A whole ring's gate's lane: the gate and this many cells out from it (a yard gate's lane runs 3 outside, gateLane). */
+const RING_LANE = 3;
+
+/**
+ * A whole ring's gate and its lane (the gate and RING_LANE cells out) as a box, the ring read on the ground: every cell
+ * of the box's sides at the gate's level a fence, the gate a fence gate read shut, on a side and not at a corner.
+ * Undefined for anything else (a post dug, the gate open, a cell not read). Only what holds a villager out: what
+ * stands beside the ring is ringReady's to say, and a way over it by the way sameWay's.
+ */
+function ringGateLane(v: View, ring: Area, gate: Pos): Area | undefined {
+  const onX = gate.x === ring.x1 || gate.x === ring.x2, onZ = gate.z === ring.z1 || gate.z === ring.z2;
+  if (onX === onZ || !inArea(ring, gate)) return undefined;
+  for (let x = ring.x1; x <= ring.x2; x++) for (let z = ring.z1; z <= ring.z2; z++) {
+    if (x !== ring.x1 && x !== ring.x2 && z !== ring.z1 && z !== ring.z2) continue;
+    const c = v.cls(x, gate.y, z);
+    if (x === gate.x && z === gate.z ? c.k !== 'gate' || c.open : c.k !== 'solid' || !/_fence$/.test(c.id)) return undefined;
+  }
+  const out = STEP[gate.z === ring.z2 ? 'south' : gate.z === ring.z1 ? 'north' : gate.x === ring.x1 ? 'west' : 'east'];
+  const end = { x: gate.x + RING_LANE * out.x, z: gate.z + RING_LANE * out.z };
+  return { x1: Math.min(gate.x, end.x), z1: Math.min(gate.z, end.z), x2: Math.max(gate.x, end.x), z2: Math.max(gate.z, end.z) };
+}
 
 /**
  * yardWay (4.2): the ward's way across the yard from a gate's inner cell to where it takes the lure at S_out, the gate
- * held open, the lock's and the hall's gates shut, 5 off the portal's ring, with sameWay over it but for the gate's lane
+ * held open, the lock's and the hall's gates shut, clear of the portal, with sameWay over it but for the gate's lane
  * and the three cells before S_out (the gate's own posts, the lock's gate and sill). Inside the yard's box the bot's
  * unrecorded scaffold is no floor (`yard`). PREP asks it of each gate: the shortest is the trip's.
+ * Clear of the portal: with its ring whole (`ring` and `ringGate`, and read so here) 5 off the ring's gate and its lane
+ * and 1 off its fence, the portal behind the fence no hazard; else 5 off the ring's fence (`ring` alone) and 5 clear of
+ * the portal, as an open one. The first dry trip (Nov 28), asked with no ring, found no way from the east gate: S_out
+ * stands 6 north of the ring's east end, the way passed 2 off its fence at (-553, 63, 2147), and the game's step from
+ * there, 1 off the fence and 5 from the portal, was no lead stand. With the ring whole the way passes so: 45 cells from
+ * the east gate and 73 from the south, where 5 off the whole fence went round by x -549 (PREP's 47 and 75).
  */
 export function yardWay(g: Blocks, gate: Pick<YardGate, 'gate' | 'side' | 'inner'>, sOut: Pos, o: YardWayOpts = {}): YardWay {
   const open = [gate.gate, ...(o.open ?? [])];
   const base = View.of(g, gate.gate.y, sOut.y), lure = base.with(sOut, LURE);
-  const lead = new Walker(lure, 'lead', { open, yard: o.yard }), game = new Walker(lure, 'game', { open });
+  // (the ring whole as read here: its gate's lane, and the portal behind its fence no hazard to the lead rules)
+  const rl = o.ring && o.ringGate ? ringGateLane(base, o.ring, o.ringGate) : undefined;
+  const ringed = rl && o.ring;
+  const lead = new Walker(lure, 'lead', { open, yard: o.yard, ringed }), game = new Walker(lure, 'game', { open });
   const reach = reachIn(lead, sOut).filter(r => r.y === sOut.y);
   if (!reach.length) return { ok: false, at: sOut, text: `no cell to take a lure at S_out ${fmt(sOut)} from` };
-  const keep = o.ring ? [{ ...o.ring, d: RING_OFF, why: `${RING_OFF} off the portal's ring` }] : [];
+  const keep = !o.ring ? [] : rl ? [
+    { ...rl, d: RING_GATE_OFF, why: `${RING_GATE_OFF} off the portal ring's gate and its lane` },
+    { ...o.ring, d: RING_FENCE_OFF, why: `${RING_FENCE_OFF} off the portal ring's fence` }
+  ] : [{ ...o.ring, d: RING_OFF, why: `${RING_OFF} off the portal's ring` }];
   const r = pathIn(lead, game, gate.inner, reach.map(posOf), { open, yard: o.yard, keep, limits: false });
   if (!r.ok) return { ok: false, at: r.at, why: r.why, text: wayText(r) };
   const lane = new Set(gateLane(gate.gate, gate.side).filter(c => c.y === gate.gate.y).map(c => `${c.x},${c.z}`));
   const last = new Set(r.cells.slice(-3).map(key));
-  const same = sameIn(new Walker(base, 'lead', { open, yard: o.yard }), new Walker(base, 'game', { open }), r.cells,
+  const same = sameIn(new Walker(base, 'lead', { open, yard: o.yard, ringed }), new Walker(base, 'game', { open }), r.cells,
     c => lane.has(`${c.x},${c.z}`) || last.has(key(c)));
   if (!same.ok) return { ok: false, at: same.at, text: `the game's way leaves the lead's by ${fmt(same.from)}: ${same.what}` };
   return { ok: true, cells: r.cells, len: r.len, drop: r.drop, reach: r.cells[r.cells.length - 1] };

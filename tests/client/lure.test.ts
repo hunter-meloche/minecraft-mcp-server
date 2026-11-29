@@ -1,15 +1,16 @@
 import test, { type ExecutionContext } from 'ava';
-import type { Pos } from '../../src/client/brain/memory.js';
+import type { Pos, WorldMemory } from '../../src/client/brain/memory.js';
 import type { VillageSite } from '../../src/client/brain/village.js';
-import { endTrip, fetchOf, peekFetch, restoreOrder, wardOut, type Change, type FetchMemory, type Trip, type Ward } from '../../src/client/brain/fetch.js';
-import { fetchRun, laneWhy, leadOn, prep, prepSite } from '../../src/client/brain/lure.js';
+import { endTrip, fetchOf, needParts, peekFetch, restoreOrder, startNeed, wardOut, type Change, type FetchMemory, type Trip, type Ward, type YardGateWay } from '../../src/client/brain/fetch.js';
+import { fetchRun, gateWays, laneWhy, leadOn, prep, prepSite } from '../../src/client/brain/lure.js';
 import { Ground } from '../../src/client/brain/boatroute.js';
-import { isStand, stand, step, yardWay, type YardGround } from '../../src/client/brain/villagerwalk.js';
+import { corridor, isStand, lockOf, stand, step, yardWay, type YardGround } from '../../src/client/brain/villagerwalk.js';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { variantOf } from '../../src/client/brain/village.js';
 import { out } from '../../src/client/brain/pockets.js';
-import { H, P, SMITHING, YARD_GATES, idOf, isOpen, key, yard, type Entry, type Pasture, type Villager, type YardOpts } from '../helpers/pasture.js';
+import { H, HOME, P, SMITHING, YARD_GATES, idOf, isOpen, key, yard, type Entry, type Pasture, type Villager, type YardOpts } from '../helpers/pasture.js';
 
 /**
  * The lure (lure.ts; idle-plan V sections 4.1, 4.3, 4.5, 4.6, 4.8, 4.9; the "L" rows of section 7, named in the
@@ -2345,4 +2346,135 @@ test.serial('S1 follow-up Y-1: the trip\'s beat is renewed through the gate step
   const lw = worst(l.ages);
   t.log(`LOCK: the beat at most ${Math.round(lw.age / 1000)} s old (${lw.call})`);
   t.true(lw.age < 55_000, `in LOCK the beat ${Math.round(lw.age / 1000)} s old at ${lw.call} (time of day ${lw.tod})`);
+});
+
+// ------------------------------------------------------------------------------------------------ the gate by the whole trip's lead (Nov 28)
+
+/**
+ * The first dry trip's dump (Nov 28 23:14Z, lure.ts dryRun): the yard as the run read it at its set-out and the band
+ * read on the walk out to the west village (y0 55, 38 high), and the corridor it planned (189 cells to the east
+ * gate's outer cell). On the bot's own machine only: the test that reads it is skipped where it is not.
+ */
+const DRY_DUMP = path.join(os.homedir(), '.minecraft-mcp-server', 'fetch-debug', '2026-11-28T23-14-59-900Z-fetch-dry.json');
+/** The live yard as brain.json has it on Nov 28: its box, the fence's four gates, the hall's gate, the lock, the portal and its ring. */
+const LIVE_YARD = { x1: -565, z1: 2103, x2: -533, z2: 2215, y: 62 };
+const LIVE_ZONES = {
+  'fence': [{ x: -565, y: 62, z: 2103, width: 33, length: 113 }],
+  'fence:gate': [at(-549, 63, 2103), at(-533, 63, 2183), at(-549, 63, 2215), at(-565, 63, 2183)],
+  'hall': [{ x: -561, y: 62, z: 2126, width: 11, length: 9 }],
+  'hall:gate': [at(-556, 63, 2134)],
+  'lock': [{ x: -559, y: 62, z: 2134, width: 7, length: 5 }],
+  'lock:gate': [at(-556, 63, 2137)], 'lock:socket': [at(-554, 63, 2135)], 'lock:sill': [at(-553, 63, 2135)], 'lock:post': [at(-553, 63, 2136)], 'lock:sout': [at(-554, 63, 2139)],
+  'lock:inside': [at(-557, 63, 2135), at(-556, 63, 2135), at(-555, 63, 2135), at(-557, 63, 2136), at(-556, 63, 2136), at(-555, 63, 2136)],
+  'portal': [{ x: -562, y: 62, z: 2146, width: 6, length: 3 }],
+  'ring': [{ x: -564, y: 62, z: 2145, width: 10, length: 5 }],
+  'ring:gate': [at(-563, 63, 2149)]
+};
+
+(fs.existsSync(DRY_DUMP) ? test : test.skip)('Gate by the whole lead (Nov 28): on the live yard and the first dry trip\'s ground (~/.minecraft-mcp-server/fetch-debug, its dump) the west village (-693, 69, 2262) gets the south gate (-549, 63, 2215), its lead 2 x ~189 outside + its yard way against the east gate\'s 2 x ~225 + a yard way 28 shorter (by the yard\'s way alone it was the east, the corridor 189 cells round the yard\'s south-east corner, hop 6 there finding no spot); a village east of home still gets the east gate; and the corridors planned on that ground make the same choice', async (t) => {
+  const d = JSON.parse(fs.readFileSync(DRY_DUMP, 'utf8')) as { way: Pos[]; ground: Parameters<typeof Ground.fromDump>[0] };
+  const world = { yard: { ...LIVE_YARD }, zones: structuredClone(LIVE_ZONES), fetch: { v: 1, journal: [], wards: [], nextId: 1, shells: { at: 0, lock: [], ring: [] } } } as unknown as WorldMemory;
+  const ctx = { world, progress: () => undefined, signal: new AbortController().signal } as unknown as Parameters<typeof gateWays>[0];
+  const lock = lockOf(world);
+  if (!lock) { t.fail('no lock on the live zones'); return; }
+  const choose = async (site: { x: number; z: number }) => {
+    const r = await gateWays(ctx, Ground.fromDump(d.ground), lock, site, 'dry');
+    if ('why' in r) throw new Error(r.why);
+    t.log(`(${site.x}, ${site.z}): ${r.words}`);
+    return r.ways;
+  };
+  // (the north and west lanes refuse for the land's rises 3 out, as the Nov 28 lane test has it: two gates to choose from)
+  const west = await choose({ x: -693, z: 2262 });
+  t.deepEqual(west.map(w => w.side), ['south', 'east']);
+  t.deepEqual(west[0].at, at(-549, 63, 2215));
+  t.true(west[0].yard > west[1].yard, 'the south gate\'s yard way the longer: the way outside chose it');
+  const east = await choose({ x: -420, z: 2160 });
+  t.deepEqual(east.map(w => w.side), ['east', 'south']);
+  t.deepEqual(east[0].at, at(-533, 63, 2183));
+  // each yard way asked with the ring and its gate, the ring read ready (fetch.shells.ring empty): villagerwalk.ts
+  // yardWay's whole ring; read with faults, the ring's box alone
+  const yardG: YardGround = { ...LIVE_YARD, built: [] };
+  const by = (w: YardGateWay, ringGate?: Pos) => {
+    const y = yardWay(Ground.fromDump(d.ground), { gate: w.at, side: w.side, inner: w.inner }, SOUT, { yard: yardG, ring: RING, ...(ringGate ? { ringGate } : {}) });
+    return y.ok ? y.len : y.text;
+  };
+  for (const w of west) t.is<number | string, number | string>(w.yard, by(w, at(-563, 63, 2149)), `the ${w.side} gate's yard way`);
+  (world.fetch as FetchMemory).shells = { at: 0, lock: [], ring: ['the ring\'s gate is open at (-563, 63, 2149)'] };
+  for (const w of await choose({ x: -693, z: 2262 })) t.is<number | string, number | string>(w.yard, by(w), `the ${w.side} gate's yard way, the ring not ready`);
+  // the estimate against the corridors as planned once the band is read, from where the dry trip's began (-687, 72, 2236):
+  // the east gate's is the dry trip's own 189 cells, the south gate's 139
+  const g = Ground.fromDump(d.ground);
+  const planned = (w: YardGateWay) => {
+    const c = corridor(g, d.way[0], w.outer, { retrace: true, yard: yardG });
+    if (!c.ok) throw new Error(`no corridor to the ${w.side} gate: ${c.text}`);
+    return c.cells.length;
+  };
+  const [south, eastGate] = west;
+  t.is(planned(eastGate), d.way.length, 'the east gate\'s corridor is the dry trip\'s');
+  t.true(planned(south) < planned(eastGate) - 30, `the south gate's corridor ${planned(south)} cells`);
+  t.true(2 * planned(south) + south.yard < 2 * planned(eastGate) + eastGate.yard, 'by the planned corridors the south gate too');
+});
+
+/** A village on the lawn at `bell` (its area 30 round it), for the gate's choice. */
+const villageAt = (bell: Pos) => ({ bell, area: { x1: bell.x - 30, z1: bell.z - 30, x2: bell.x + 30, z2: bell.z + 30 } });
+const SOUTH_BELL = at(-560, 63, 2330), EAST_BELL = at(-400, 63, 2180);
+
+test('Gate by the whole lead (Nov 28), on the pasture: PREP takes the gate whose trip home leads least, a cell outside the fence 2, one of the yard\'s way 1; the north gate\'s yard way (18) is the shortest, and the lawn\'s west village still goes by it, but a village south of the yard goes by the south gate and one east of it by the east gate; PREP\'s line gives each gate\'s lead; the lifts\' yard way is asked with the ring as part 1\'s is (the workshop\'s smithing table by the south gate\'s way lifted)', async (t) => {
+  for (const [bell, side] of [[SOUTH_BELL, 'south'], [EAST_BELL, 'east'], [BELL, 'north']] as const) {
+    const p = homestead({ village: villageAt(bell) });
+    const r = await prepNow(p);
+    t.true(r.prepared, r.text);
+    const trip = peekFetch(p.world).trip!;
+    t.is(trip.gate.side, side, `the village at ${key(bell)}`);
+    t.deepEqual(trip.gate.at, YARD_GATES[side]);
+    t.true(trip.spare.some(w => w.side === 'north' && w.yard < trip.gate.yard) || side === 'north', 'the north gate\'s yard way the shortest');
+    const line = p.said.find(x => /prep read:/.test(x)) ?? '';
+    t.regex(line, new RegExp(`gate ${side} \\(yard way \\d+\\), by the whole trip's lead: ${side} \\d+ \\(about \\d+ outside, the yard's way \\d+\\), `), line);
+    // (the workshop's smithing table, 59 from the south gate's lane, is by its yard way: lifted, the lifts' yard way
+    // asked with the ring as part 1's was; with none it found no way past the portal and lifted by the lane alone)
+    if (side === 'south') t.is(idOf(p.get(SMITHING)), 'air', 'the smithing table by the south gate\'s yard way lifted');
+  }
+});
+
+test('Gate by the whole lead (Nov 28): the trip\'s need is the gate\'s it goes by. A dry run\'s measure by another gate (its outer cell kept with it, `pathGate`) is taken off at PREP, so the set-out\'s "need N s" is the south gate\'s estimate (fetch.ts needParts, as the choice); the dry run then measures the south gate and keeps that gate with its measure; a measure by the trip\'s own gate, or one written before its gate was, is kept and counted', async (t) => {
+  const p = homestead({ village: villageAt(SOUTH_BELL) });
+  fetchOf(p.world).dry = true;
+  const site = p.world.villages!.sites[0];
+  const north = at(-549, 63, 2117);
+  site.fetch = { at: p.now(), ok: true, kind: 'late', why: 'measured by a dry run', n: 1, pathLen: 170, outS: 30, pathGate: north } as typeof site.fetch;
+  await prepared(t, p);
+  const tp = peekFetch(p.world).trip!;
+  t.is(tp.gate.side, 'south');
+  t.like(site.fetch, { pathLen: undefined, outS: undefined });
+  t.is((site.fetch as { pathGate?: Pos }).pathGate, undefined);
+  t.true(p.said.some(x => /the dry run's measure \(the corridor 170 cells, the walk out 30 s\) was by the gate out at \(-549, 63, 2117\): not this trip's/.test(x)), p.said.join('\n'));
+  const want = startNeed(needParts({ x: site.x, z: site.z }, HOME, tp.gate.outer, tp.gate.yard));
+  t.not(want, startNeed(needParts({ ...site, fetch: { at: 0, ok: true, kind: 'late', why: '', n: 1, pathLen: 170, outS: 30 } }, HOME, tp.gate.outer, tp.gate.yard)), 'the estimate is not the north gate\'s measure');
+  const r = await trip(p);
+  t.is(r.mark, 'same', r.text);
+  t.log(p.said.filter(x => /prep read|set out|out of the yard|dry:/.test(x)).join('\n'));
+  const setOut = p.said.find(x => /set out for \(-560, 2330\)/.test(x)) ?? '';
+  t.is(Number(/need (\d+) s/.exec(setOut)?.[1]), Math.round(want), setOut);
+  t.true(p.said.some(x => /out of the yard by its south gate \(-549, 63, 2215\)/.test(x)), 'out by the south gate');
+  // (its yard way asked with the ring, as PREP's was: the first dry trip's was asked with none, Nov 28)
+  t.true(p.said.some(x => /dry: the south gate, the yard's way \d+$/.test(x)), 'the dry run\'s yard way found');
+  // the dry run's own measure, of the south gate
+  t.true((site.fetch?.pathLen ?? 0) > 50, JSON.stringify(site.fetch));
+  t.deepEqual((site.fetch as { pathGate?: Pos }).pathGate, tp.gate.outer);
+  // kept: a measure by the trip's own gate, and one from before the gate was written with it (the first dry trip's)
+  for (const pathGate of [at(-549, 63, 2217), undefined]) {
+    const q = homestead({ village: villageAt(SOUTH_BELL), candidates: 0 });
+    const s = q.world.villages!.sites[0];
+    s.fetch = { at: q.now(), ok: true, kind: 'late', why: 'measured by a dry run', n: 1, pathLen: 150, outS: 40, ...(pathGate ? { pathGate } : {}) } as typeof s.fetch;
+    await prepared(t, q);
+    t.is(peekFetch(q.world).trip?.gate.side, 'south');
+    t.like(s.fetch, { pathLen: 150, outS: 40 }, `the measure ${pathGate ? 'by the south gate' : 'with no gate'} kept`);
+    const need = startNeed(needParts(s, HOME, at(-549, 63, 2217), peekFetch(q.world).trip!.gate.yard));
+    // the trip out on it (nobody to take at the village: its word written, the measure and its gate kept with it)
+    const u = await trip(q);
+    t.true(u.untried, u.text);
+    t.is(Number(/set out for \(-560, 2330\): need (\d+) s/.exec(q.said.join('\n'))?.[1]), Math.round(need), 'the measure counted');
+    t.not(s.fetch?.why, 'measured by a dry run', 'the word the trip wrote');
+    t.deepEqual(s.fetch && { pathLen: s.fetch.pathLen, outS: s.fetch.outS, pathGate: (s.fetch as { pathGate?: Pos }).pathGate }, { pathLen: 150, outS: 40, pathGate }, 'kept on the trip\'s word');
+  }
 });

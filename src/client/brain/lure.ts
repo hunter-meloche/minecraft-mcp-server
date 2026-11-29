@@ -79,6 +79,15 @@ const PLAYER_R = 32;
 const PLAYER_HOLD_S = 60;
 /** A job site of the bot's own within this of where the walk home ends (the way's last cells to the yard gate's outer cell) is lifted. */
 const LAST_WAY = 48;
+/**
+ * The trip's gate is the one with the least lead of the whole trip home (PREP part 1c, gateWays): a cell of the way
+ * outside the fence counts LEAD_OUT, one of the yard's way LEAD_YARD. Outside is where a ward wanders off, where mobs
+ * come and where the clock runs fastest; the yard is fenced. By the yard's way alone the first dry trip (Nov 28) went to
+ * the west village by the east gate (yard way 47 against the south's 75), its corridor 189 cells round the yard's
+ * south-east corner where the south gate's is 139, and its hop 6 by that corner found no spot.
+ */
+const LEAD_OUT = 2;
+const LEAD_YARD = 1;
 /** The flip: the ward within this of the lure with its profession (the game takes it within 2.0 of the block's middle). */
 const FLIP_R = 2.5;
 /** A break is made with the ward within this (the game notices a job site gone only within 16: jobless at once). */
@@ -190,6 +199,19 @@ const areaOf = (z: { x: number; z: number; width?: number; length?: number } | u
 const yardArea = (world: WorldMemory): Area | undefined => (world.yard ? { x1: world.yard.x1, z1: world.yard.z1, x2: world.yard.x2, z2: world.yard.z2 } : undefined);
 /** The yard as the villager's walk sees it: its box and ground's level; the bot's own blocks in it are not known here (no builtNear on a goal's context), so every stray kind above the ground is scaffold to the lead rules: the safe side. */
 const yardGround = (world: WorldMemory): YardGround | undefined => (world.yard ? { ...yardArea(world)!, y: world.yard.y, built: [] } : undefined);
+/**
+ * The portal's ring as the yard's way keeps clear of it (villagerwalk.ts yardWay): its zone's box, and its gate while
+ * the ring was last read ready (`fetch.shells.ring` empty: yardWay reads it whole again on its own ground, and a ring
+ * not whole there keeps the box's 5 off). Every yard way of the trip's asks it so: on Nov 28 the dry trip's own yard
+ * way was asked with no ring at all and refused for the portal by the way, where PREP's had found 47 cells. None with
+ * no ring at home.
+ */
+function ringFor(world: WorldMemory): { ring?: Area; ringGate?: Pos } {
+  const r = ringPlanOf(world);
+  if (!r) return {};
+  const ring = { x1: r.zone.x, z1: r.zone.z, x2: r.zone.x + r.zone.width - 1, z2: r.zone.z + r.zone.length - 1 };
+  return peekFetch(world).shells?.ring.length === 0 ? { ring, ringGate: { ...r.gate } } : { ring };
+}
 const inYard = (world: WorldMemory, p: { x: number; z: number }) => inArea(yardArea(world), { x: Math.floor(p.x), z: Math.floor(p.z) });
 
 /**
@@ -535,25 +557,40 @@ async function readYard(ctx: GoalContext, g: Ground): Promise<void> {
 }
 
 /**
- * The yard gates with a lane and a villager's way across the yard to S_out (4.1 part 1c), the shortest yard way first,
- * ties by the straight way from the site to the gate's outer cell: the trip's gate and its spares. Or why none.
+ * The way outside the fence a trip's lead takes from the village to a gate's outer cell, in cells, as the clock reckons
+ * it before the way is read (fetch.ts needParts with no measure: the straight way from the site times its 1.25). An
+ * estimate, not a corridor planned: at PREP the bot is at home and the band to the village is not read (it is read on
+ * the walk out, and a village 150 off lies past the chunks the client holds), so a corridor asked then stops at the
+ * first cell not read. On the Nov 28 dump's ground, read by then, the planned corridors agree with it (the west
+ * village: east 189 cells, south 139; the estimates 225 and 189).
  */
-async function gateWays(ctx: GoalContext, g: Ground, lock: Lock, site: { x: number; z: number }, how: 'dig' | 'dry'): Promise<{ ways: YardGateWay[]; cells: Map<string, Pos[]> } | { why: string }> {
-  const ring = ringPlanOf(ctx.world)?.zone;
-  const ringArea = ring ? { x1: ring.x, z1: ring.z, x2: ring.x + ring.width - 1, z2: ring.z + ring.length - 1 } : undefined;
-  const ways: (YardGateWay & { straight: number })[] = [], cells = new Map<string, Pos[]>(), why: string[] = [];
+const leadOutside = (site: { x: number; z: number }, outer: { x: number; z: number }): number => needParts({ x: site.x, z: site.z }, site, outer, 0).toGate;
+/** The whole trip's lead by a gate (PREP's choice): the way outside x LEAD_OUT and the yard's way x LEAD_YARD. */
+const leadOf = (site: { x: number; z: number }, gate: Pick<YardGateWay, 'outer' | 'yard'>): number => LEAD_OUT * leadOutside(site, gate.outer) + LEAD_YARD * gate.yard;
+
+/**
+ * The yard gates with a lane and a villager's way across the yard to S_out (4.1 part 1c), the least lead of the whole
+ * trip first (leadOf: the way outside from the village to the gate's outer cell counted 2 a cell, the yard's way 1),
+ * ties by the yard's way, then by the straight way: the trip's gate and its spares, and each one's lead in words. Or
+ * why none.
+ */
+export async function gateWays(ctx: GoalContext, g: Ground, lock: Lock, site: { x: number; z: number }, how: 'dig' | 'dry'): Promise<{ ways: YardGateWay[]; cells: Map<string, Pos[]>; words: string } | { why: string }> {
+  const ring = ringFor(ctx.world);
+  const ways: (YardGateWay & { lead: number; straight: number })[] = [], cells = new Map<string, Pos[]>(), why: string[] = [];
   for (const gate of yardGates(ctx.world)) {
     stopped(ctx);
     const lane = await laneWhy(ctx, g, gate, how);
     if (lane) { why.push(lane); continue; }
-    const w = yardWay(g, gate, lock.sOut, { yard: yardGround(ctx.world), ...(ringArea ? { ring: ringArea } : {}) });
+    const w = yardWay(g, gate, lock.sOut, { yard: yardGround(ctx.world), ...ring });
     if (!w.ok) { why.push(`the ${gate.side} gate: ${w.text}`); continue; }
-    ways.push({ at: gate.gate, side: gate.side, inner: gate.inner, outer: gate.outer, yard: w.len, straight: horiz(site, gate.outer) });
+    const way = { at: gate.gate, side: gate.side, inner: gate.inner, outer: gate.outer, yard: w.len };
+    ways.push({ ...way, lead: leadOf(site, way), straight: horiz(site, gate.outer) });
     cells.set(gate.side, w.cells);
   }
   if (!ways.length) return { why: `no villager way from a gate to the lock: ${why.join('; ') || 'no yard gate'}` };
-  ways.sort((a, b) => a.yard - b.yard || a.straight - b.straight);
-  return { ways: ways.map(({ straight: _s, ...w }) => w), cells };
+  ways.sort((a, b) => a.lead - b.lead || a.yard - b.yard || a.straight - b.straight);
+  const words = ways.map(w => `${w.side} ${Math.round(w.lead)} (about ${Math.round(leadOutside(site, w.outer))} outside, the yard's way ${w.yard})`).join(', ');
+  return { ways: ways.map(({ lead: _l, straight: _s, ...w }) => w), cells, words };
 }
 
 /**
@@ -641,6 +678,28 @@ async function kitWhy(ctx: GoalContext, lock: Lock, holders: number): Promise<st
   return undefined;
 }
 
+/** A site's lure word as lure.ts writes it: a dry run's measure with the gate it went by (`pathGate`: that gate's outer cell). */
+type SiteWord = NonNullable<VillageSite['fetch']> & { pathGate?: Pos };
+
+/**
+ * A dry run's measure on the site (its corridor's cells, its walk out's seconds: what the clock counts for the trip,
+ * fetch.ts needParts, and villagemove.ts lureNeed reads the same record) is of the gate it went by: kept for a trip by
+ * that gate, taken off for a trip by another, whose need is then the estimate its choice was made on. Else the need
+ * would be of one gate and the trip go by another (the first dry trip measured the east gate's 189 cells, and the west
+ * village's trip now goes by the south gate). A measure written before its gate was (that first one) stays. The words
+ * for PREP's line, '' when nothing was taken off.
+ */
+function measureFor(world: WorldMemory, trip: Trip): string {
+  const m = liveSite(world, trip)?.fetch as SiteWord | undefined;
+  if (!m?.pathGate || same(m.pathGate, trip.gate.outer) || (!fin(m.pathLen) && !fin(m.outS))) return '';
+  const was = [fin(m.pathLen) ? `the corridor ${m.pathLen} cells` : '', fin(m.outS) ? `the walk out ${m.outS} s` : ''].filter(Boolean).join(', ');
+  const by = m.pathGate;
+  delete m.pathLen;
+  delete m.outS;
+  delete m.pathGate;
+  return `; the dry run's measure (${was}) was by the gate out at ${fmt(by)}: not this trip's, its need the estimate`;
+}
+
 /** What PREP did: `prepared` once its last part is stamped; `acted` when it changed the world (a lift, a stray, a craft). */
 export interface PrepResult { ok: boolean; prepared?: true; acted?: true; text: string }
 
@@ -724,8 +783,9 @@ export async function prep(ctx: GoalContext, clk: LureClock = realClock(ctx)): P
     trip.gate = gw.ways[0];
     trip.spare = gw.ways.slice(1);
     trip.prep.read = now;
+    const measure = measureFor(world, trip);
     ctx.save?.();
-    say(ctx, `prep read: lock ready; ring ready; gate ${trip.gate.side} (yard way ${trip.gate.yard})${own.lift.length ? `; lift: ${own.lift.map(s => `${s.name} at ${fmt(s.at)}`).join(', ')}` : ''}`);
+    say(ctx, `prep read: lock ready; ring ready; gate ${trip.gate.side} (yard way ${trip.gate.yard}), by the whole trip's lead: ${gw.words}${measure}${own.lift.length ? `; lift: ${own.lift.map(s => `${s.name} at ${fmt(s.at)}`).join(', ')}` : ''}`);
   }
   if (!trip) return declined(ctx, 'no trip record', now);
   // part 2: the kit
@@ -744,7 +804,8 @@ export async function prep(ctx: GoalContext, clk: LureClock = realClock(ctx)): P
   const onLine = yardGates(world);
   if (!onLine.some(g => same(g.gate, trip.gate.at))) return declined(ctx, `the trip's ${trip.gate.side} gate at ${fmt(trip.gate.at)} is no longer on the yard's fence`, now, acted);
   trip.spare = trip.spare.filter(sp => onLine.some(g => same(g.gate, sp.at)));
-  const needS = startNeed(needParts(site, ctx.s.home ?? ctx.s.position, trip.gate.outer, trip.gate.yard));
+  // (on the live record: a dry run's measure part 1 took off, measureFor, is gone from it but not from a copy read before)
+  const needS = startNeed(needParts(liveSite(world, trip) ?? site, ctx.s.home ?? ctx.s.position, trip.gate.outer, trip.gate.yard));
   const liftsOk = (tod >= LIFTS_FROM && tod <= PREP_TO) || (dawn && !startLate(tod, needS + LIFTS_SLACK_S));
   if (!liftsOk) {
     noteWhy(world, 'prep', undefined, now);
@@ -752,7 +813,7 @@ export async function prep(ctx: GoalContext, clk: LureClock = realClock(ctx)): P
     return { ok: true, text: `prep: read and kit done; the lifts from ${LIFTS_FROM}`, ...(acted ? { acted: true as const } : {}) };
   }
   await readYard(ctx, ground);
-  const w = yardWay(ground, { gate: trip.gate.at, side: trip.gate.side, inner: trip.gate.inner }, lock.sOut, { yard: yardGround(world) });
+  const w = yardWay(ground, { gate: trip.gate.at, side: trip.gate.side, inner: trip.gate.inner }, lock.sOut, { yard: yardGround(world), ...ringFor(world) });
   const own = ownByWay(world, await sitesNear(ctx), trip.gate, w.ok ? w.cells : [], site);
   if ('why' in own) return declined(ctx, own.why, now, acted);
   let lifted = 0;
@@ -858,8 +919,12 @@ export interface LeadEnd { end: 'hall' | 'lock' | 'released' | 'stopped' | 'astr
 function noteSite(world: WorldMemory, trip: Pick<Trip, 'site'>, kind: NonNullable<VillageSite['fetch']>['kind'], why: string, now: number, ok = false): void {
   const s = liveSite(world, trip);
   if (!s) return;
-  const was = s.fetch;
-  s.fetch = { at: now, ok, kind, why: why.slice(0, 160), n: was && !was.ok && was.kind === kind ? was.n + 1 : 1, ...(fin(was?.pathLen) ? { pathLen: was!.pathLen } : {}), ...(fin(was?.outS) ? { outS: was!.outS } : {}) };
+  const was = s.fetch as SiteWord | undefined;
+  const word: SiteWord = {
+    at: now, ok, kind, why: why.slice(0, 160), n: was && !was.ok && was.kind === kind ? was.n + 1 : 1, ...(fin(was?.pathLen) ? { pathLen: was!.pathLen } : {}), ...(fin(was?.outS) ? { outS: was!.outS } : {}),
+    ...(was?.pathGate && (fin(was.pathLen) || fin(was.outS)) ? { pathGate: { ...was.pathGate } } : {})
+  };
+  s.fetch = word;
 }
 
 /** The trip's standing lure up, the ward let be: a lure up with the ward by it (within 16, jobless at once), the entry off. */
@@ -1233,7 +1298,7 @@ function sideSpot(plan: Plan, world: WorldMemory, t: Trip, wc: Pos, side: Pos, m
 }
 
 /** The rest of the way from where the ward stands: outside, the corridor to the gate's outer cell (planned again when it has strayed off it); in the yard, the yard's way to S_out. */
-function wayFrom(world: WorldMemory, plan: Plan, t: Trip, wc: Pos, inside: boolean, lock: Lock | undefined, keep: { ring?: Area; hall?: { box: Area; shut: boolean } }): Pos[] | { why: string } {
+function wayFrom(world: WorldMemory, plan: Plan, t: Trip, wc: Pos, inside: boolean, lock: Lock | undefined, keep: { ring?: Area; ringGate?: Pos; hall?: { box: Area; shut: boolean } }): Pos[] | { why: string } {
   const near = (cells: Pos[] | undefined) => (cells?.length ? cells.reduce((b, c, i) => (horiz(c, wc) < horiz(cells[b], wc) ? i : b), 0) : -1);
   if (!inside) {
     let i = near(plan.way);
@@ -1251,7 +1316,7 @@ function wayFrom(world: WorldMemory, plan: Plan, t: Trip, wc: Pos, inside: boole
     return plan.way!.slice(i);
   }
   if (!lock) return { why: 'no lock stands' };
-  const ring = keep.ring ? { ring: keep.ring } : {};
+  const ring = keep.ring ? { ring: keep.ring, ...(keep.ringGate ? { ringGate: keep.ringGate } : {}) } : {};
   // (the yard's way as PREP read it, from the gate's inner cell; from where the ward stands only when it is off that)
   if (!plan.yard) {
     const w = yardWay(plan.ground, { gate: t.gate.at, side: t.gate.side, inner: t.gate.inner }, lock.sOut, { yard: yardGround(world), ...ring });
@@ -1590,8 +1655,7 @@ async function penOut(ctx: GoalContext, clk: LureClock, plan: Plan, pen: { name:
  * 'next': the ward works at the stretch's last lure.
  */
 async function hops(ctx: GoalContext, clk: LureClock, plan: Plan, inside: boolean): Promise<'next' | LeadEnd> {
-  const world = ctx.world, lock = lockOf(world), rz = ringPlanOf(world)?.zone;
-  const ring = rz ? { x1: rz.x, z1: rz.z, x2: rz.x + rz.width - 1, z2: rz.z + rz.length - 1 } : undefined;
+  const world = ctx.world, lock = lockOf(world), rk = ringFor(world), ring = rk.ring;
   let len: number | undefined, side: { near: Pos; far: Pos } | undefined, gone: number | undefined;
   for (;;) {
     stopped(ctx);
@@ -1656,7 +1720,7 @@ async function hops(ctx: GoalContext, clk: LureClock, plan: Plan, inside: boolea
     // the way from where it stands, and the cells still to go (the clock's needLeft and the status line); the band
     // toward the gate read as the bot goes (the tiles read whole stay)
     if (!inside) await readBand(ctx, plan.ground, wc, t.gate.outer, BAND, look.me, READ_NEAR);
-    const rest = wayFrom(world, plan, t, wc, inside, lock, { ...(ring ? { ring } : {}), ...(await hallFor(ctx).then(h => (h ? { hall: h } : {}))) });
+    const rest = wayFrom(world, plan, t, wc, inside, lock, { ...rk, ...(await hallFor(ctx).then(h => (h ? { hall: h } : {}))) });
     if ('why' in rest) return stopNot(ctx, clk, plan, t, `no way on from ${fmt(wc)}: ${rest.why}`);
     t.path = inside ? { toGate: 0, yard: rest.length } : { toGate: rest.length, yard: t.gate.yard };
     // the spot (the old lure's cell as it will be: air)
@@ -2541,7 +2605,7 @@ async function dryRun(ctx: GoalContext, clk: LureClock, plan: Plan, t: Trip, sit
   if (lock) {
     // (on the yard as the run read it at home as it set out: from the village its chunks are out of the client's reach)
     await readYard(ctx, plan.ground);
-    const w = yardWay(plan.ground, { gate: t.gate.at, side: t.gate.side, inner: t.gate.inner }, lock.sOut, { yard: yardGround(world) });
+    const w = yardWay(plan.ground, { gate: t.gate.at, side: t.gate.side, inner: t.gate.inner }, lock.sOut, { yard: yardGround(world), ...ringFor(world) });
     lines.push(w.ok ? `the ${t.gate.side} gate, the yard's way ${w.len}` : `the yard's way: ${w.text}`);
   }
   const s = liveSite(world, t);
@@ -2549,6 +2613,8 @@ async function dryRun(ctx: GoalContext, clk: LureClock, plan: Plan, t: Trip, sit
     noteSite(world, t, s.fetch?.kind ?? 'late', 'measured by a dry run', clk.now(), true);
     s.fetch!.pathLen = plan.way?.length ?? 0;
     if (fin(t.times.out)) s.fetch!.outS = t.times.out;
+    // (the gate it is the measure of: a trip by another gate does not count it, measureFor)
+    (s.fetch as SiteWord).pathGate = { ...t.gate.outer };
   }
   ctx.dump?.('fetch-dry', { site: t.site, lines, way: plan.way, ground: plan.ground.dump() });
   for (const l of lines) say(ctx, `dry: ${l}`);

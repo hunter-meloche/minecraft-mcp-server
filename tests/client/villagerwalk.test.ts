@@ -1,5 +1,6 @@
 import test from 'ava';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { checkBuild, layoutSpec } from '../../src/client/schematic.js';
 import { RING_GATE_ASIDE, hall, hallLock, portal, portalRing, type Blueprint, type Side } from '../../src/client/brain/blueprints.js';
@@ -9,7 +10,7 @@ import type { Pos, WorldMemory } from '../../src/client/brain/memory.js';
 import {
   REACH, fenceFaults, footprintFree, inLock, lockAt, lockFaults, lockOf, lockPlan, lockPlanOf, lockReady, reach, ringAt, ringPlan, ringPlanOf, ringReady, seesFace,
   sight, spanOf, withBlock, type Blocks, type LockPlan, type Placed, type RingPlan,
-  BOT_WALK, FIRST_PATH, GAME_PATH, HOP_MAX, HOP_MIN, HOP_PATH, RETRACE_DROP, REUSE_MS, RIVAL_R, TRAP_R, botStand, corridor, firstSpot, gateLane, hopSpot, isStand,
+  BOT_WALK, FIRST_PATH, GAME_PATH, HOP_MAX, HOP_MIN, HOP_PATH, RETRACE_DROP, REUSE_MS, RIVAL_R, STROLL_DOWN, TRAP_R, botStand, corridor, firstSpot, gateLane, hopSpot, isStand,
   pathFor, reachCells, sameWay, stand, step, trapNear, wayText, yardWay, type HopOpts, type HopSpot, type NoWay, type Stand
 } from '../../src/client/brain/villagerwalk.js';
 import type { Zone } from '../../src/client/brain/courtesy.js';
@@ -946,6 +947,101 @@ test('a 1 x 1 hole 2 deep is a trap; 1 deep is none; what lies past 10 is not as
   t.is(TRAP_R, 10);
 });
 
+test('trapNear measures across the ground, not the walk (the Nov 28 replay): a pit 6 across a wall from the spot is a trap though the game walks 22 steps round the wall\'s end to it; a stroll picks its end across the ground, then walks there', (t) => {
+  // (a wall 2 high along x 8 from z 3 to the lawn's end, the hole 2 deep at (11, 12); the spot at (5, 12) on the other side)
+  const walled = (gap: (z: number) => boolean) => grid(Array.from({ length: 25 }, (_, z) =>
+    [...'.'.repeat(25)].map((c, x) => (x === 8 && z >= 3 && !gap(z) ? 'B' : x === 11 && z === 12 ? 'x' : c)).join('')));
+  const pit = { x: 11, y: Y0 - 1, z: 12 };
+  const round = walled(() => false);
+  t.true(Math.hypot(pit.x - 5, pit.z - 12) <= TRAP_R);
+  const way = pathFor(round, feet(6, 12), pit, 'game', { limits: false });
+  t.true(way.ok && way.len > 2 * TRAP_R, `the walk there: ${way.ok ? way.len : wayText(way)}`);
+  t.deepEqual(trapNear(round, feet(5, 12)), pit, 'the walk round the wall is no shelter');
+  t.deepEqual(trapNear(walled(z => z >= 11 && z <= 13), feet(5, 12)), pit, 'the wall open beside it');
+  t.is(trapNear(round, feet(5, 22)), undefined, 'the spot 14 off across the ground');
+});
+
+/**
+ * Ground for the stroll's depth: the spot's plateau `h` high (x 8-16, z 8-16), a ramp down its west side along z 12 to
+ * the lawn, and the 1 x 1 hole 2 deep in the lawn at (19, 12), 7 east of the spot across the plateau's cliff: the game
+ * walks to it down the ramp and round the plateau, some 35 steps, and cannot climb out.
+ */
+function plateau(h: number): Ground {
+  return grid(Array.from({ length: 25 }, (_, z) => [...'.'.repeat(25)].map((c, x) => {
+    if (x >= 8 && x <= 16 && z >= 8 && z <= 16) return String(h);
+    if (z === 12 && x < 8 && x >= 9 - h) return String(h - (8 - x));
+    return x === 19 && z === 12 ? 'x' : c;
+  }).join('')));
+}
+
+test('trapNear: no trap lower than a stroll ends (STROLL_DOWN, 26.3\'s LandRandomPos): a pit 7 below the cells the lure is worked from is one, 8 below none; at work 6 below a cell within 4 of the lure\'s middle, a step down beside it', (t) => {
+  t.is(STROLL_DOWN, 7);
+  const pit = { x: 19, y: Y0 - 1, z: 12 };
+  // the plateau 5 high: the lure's cells at Y0 + 6, the pit's at Y0 - 1, 7 below
+  t.deepEqual(trapNear(plateau(5), feet(12, 12, 5)), pit, '7 below: a stroll ends there');
+  const way = pathFor(plateau(5), feet(11, 12, 5), pit, 'game', { limits: false });
+  t.true(way.ok && way.len > 2 * TRAP_R, `the game walks there: ${way.ok ? way.len : wayText(way)}`);
+  // 6 high: 8 below, no stroll ends there though the game walks there
+  t.true(pathFor(plateau(6), feet(11, 12, 6), pit, 'game', { limits: false }).ok);
+  t.is(trapNear(plateau(6), feet(12, 12, 6)), undefined, '8 below');
+  t.is(trapNear(plateau(9), feet(12, 12, 9)), undefined, '11 below');
+  t.is(trapNear(plateau(6), feet(12, 12, 6), 20), undefined, 'nor asked out further: a depth, not a distance');
+  // at work: the lure on the edge of a 9 high bank (x 0-12) over a 6 high one, whose cells beside it are 3 down, a
+  // body's middle in them 3.6 from the lure's: a stroll begun there ends 6 lower, 9 below the lure's cells. The low bank
+  // goes down a ramp along z 12 to a rim 2 high round a basin at (19, 12), and up to the high bank by z 20-21.
+  const bank = (dug: number) => {
+    const g = grid(Array.from({ length: 25 }, (_, z) => [...'.'.repeat(25)].map((_c, x) => {
+      if (x <= 12) return '9';
+      if ((z === 20 || z === 21) && x <= 14) return x === 13 ? '8' : '7';
+      if (x === 19 && z === 12) return '0';
+      if (x >= 18 && x <= 20 && z >= 11 && z <= 13) return '2';
+      if (z === 12 && x >= 15 && x <= 17) return String(20 - x);
+      return '6';
+    }).join('')));
+    for (let y = Y0; y > Y0 - dug; y--) g.set(19, y, 12, 'air');
+    if (dug) g.set(19, Y0 - dug, 12, 'grass_block[snowy=false]');
+    return g;
+  };
+  const lure = feet(12, 12, 9), inner = feet(12, 13, 9);
+  t.true(isStand(stand(bank(0), 13, Y0 + 7, 12, 'game')), 'the cell beside the lure, 3 down');
+  for (const dug of [0, 1]) {
+    const basin = { x: 19, y: Y0 + 1 - dug, z: 12 };
+    t.true(pathFor(bank(dug), inner, basin, 'game', { limits: false }).ok, `${dug}: the game walks in`);
+    t.false(pathFor(bank(dug), basin, inner, 'game', { limits: false }).ok, `${dug}: and not out`);
+  }
+  t.deepEqual(trapNear(bank(0), lure), { x: 19, y: Y0 + 1, z: 12 }, '9 below the lure\'s cells, 6 below the cells beside it');
+  t.is(trapNear(bank(1), lure), undefined, '10 below, 7 below the cells beside it');
+});
+
+/**
+ * The first dry lure trip's dump (Nov 28 23:14Z, fetch-debug on the server the bot runs on): the corridor's band and the
+ * yard as read (Ground.dump(): y0 55, height 38). Only that machine has it: elsewhere the tests on it are skipped.
+ */
+const DRY_DUMP = path.join(os.homedir(), '.minecraft-mcp-server', 'fetch-debug', '2026-11-28T23-14-59-900Z-fetch-dry.json');
+const onDryDump = fs.existsSync(DRY_DUMP) ? test : test.skip;
+let dryGround: Ground | undefined;
+const dryDump = () => (dryGround ??= Ground.fromDump((JSON.parse(fs.readFileSync(DRY_DUMP, 'utf8')) as { ground: Parameters<typeof Ground.fromDump>[0] }).ground));
+
+onDryDump('trapNear on the first dry trip\'s ground (Nov 28 dump): hop 6\'s best spot (-561, 69, 2218) was refused for a cave at y 56-60 under the grass, 6-10 across the ground: the game walks in by a cave mouth 12 south and not out, but it lies 9-13 below the cells the lure is worked from, below where any stroll from them ends: no trap; the replay\'s hop 6 (-562, 69, 2218) the same', (t) => {
+  const g = dryDump(), spot = { x: -561, y: 69, z: 2218 }, pocket = { x: -562, y: 56, z: 2224 };
+  const lure = withBlock(g, spot, 'fletching_table');
+  // the pocket as read: air at 56-58 under 8 solid blocks and the grass at 67
+  t.is(g.state(pocket.x, 67, pocket.z), 'grass_block[snowy=false]');
+  for (let y = 59; y <= 66; y++) t.not(g.state(pocket.x, y, pocket.z), 'air', `solid at ${y}`);
+  t.true(Math.hypot(pocket.x - spot.x, pocket.z - spot.z) <= TRAP_R, 'within 10 across the ground: what refused the spot');
+  const reach = reachCells(lure, spot, 'game');
+  t.deepEqual(reach.map(r => r.y).sort(), [69, 69, 69, 70]);
+  for (const r of reach) {
+    const way = pathFor(lure, r, pocket, 'game', { limits: false });
+    t.true(way.ok && way.len >= 22, `in from ${JSON.stringify(r)}: ${way.ok ? way.len : wayText(way)}`);
+    t.false(pathFor(lure, pocket, r, 'game', { limits: false }).ok, 'and not out');
+  }
+  t.true(pocket.y < 69 - STROLL_DOWN);
+  t.is(trapNear(lure, spot), undefined);
+  const hop6 = { x: -562, y: 69, z: 2218 };
+  t.is(trapNear(withBlock(g, hop6, 'fletching_table'), hop6), undefined);
+});
+
 test('sameWay: a bench beside the way refuses it; a lamp post or a lone fence post does not (D13)', (t) => {
   const way = (g: Ground) => (pathFor(g, feet(0, 2), feet(12, 2), 'lead') as { cells: Pos[] }).cells;
   const plain = lawnOf(13, 5);
@@ -1206,6 +1302,97 @@ test('yardWay: from the gate\'s inner cell to S_out with the gate held, the lock
   const ringed = yardWay(g, gate, lock.sOut, { yard, ring: { x1: -572, z1: 2140, x2: -540, z2: 2142 } });
   t.like(ringed, { ok: false, why: 'zone' });
   t.regex((ringed as { text: string }).text, /5 off the portal's ring/);
+});
+
+// ------------------------------------------------------------------------------------------------ the portal's ring whole (Nov 28)
+//
+// The first dry trip (Nov 28 23:13Z) found no yard's way from the east gate: S_out (-554, 63, 2139) stands 6 north of
+// the ring's east end, the way passed 2 off its fence at (-553, 63, 2147), and the game's step from there, 1 off the
+// fence and 5 from the portal, was no lead stand by the open portal's 5 clear. A ring that stands whole holds the
+// villager out: then the way keeps off its gate, not off its whole fence, and the portal behind the fence is no hazard.
+
+/** The live yard's portal ring as built (zones `ring`, `ring:gate`), S_out, the yard and its east and south gates (brain.json, Nov 28). */
+const RING_BOX = { x1: -564, z1: 2145, x2: -555, z2: 2149 };
+const RING_GATE: Pos = { x: -563, y: 63, z: 2149 };
+const NOV28_SOUT: Pos = { x: -554, y: 63, z: 2139 };
+const NOV28_YARD = { x1: -565, z1: 2103, x2: -533, z2: 2215, y: 62, built: [] };
+const NOV28_GATES = {
+  east: { gate: { x: -533, y: 63, z: 2183 }, side: 'east', inner: { x: -535, y: 63, z: 2183 } },
+  south: { gate: { x: -549, y: 63, z: 2215 }, side: 'south', inner: { x: -549, y: 63, z: 2213 } }
+} as const;
+/** How far a cell's middle lies from a box across the ground, as the way's keep-offs measure it. */
+const offBox = (b: { x1: number; z1: number; x2: number; z2: number }, c: Pos) =>
+  Math.hypot(Math.max(0, b.x1 - c.x - 0.5, c.x + 0.5 - b.x2 - 1), Math.max(0, b.z1 - c.z - 0.5, c.z + 0.5 - b.z2 - 1));
+/** The ring's gate and its lane, 3 out (south). */
+const RING_LANE = { x1: -563, z1: 2149, x2: -563, z2: 2152 };
+/** The ground with the ring's fence taken up (the portal bare), or with its gate read open. */
+const ringAs = (g: Ground, how: 'bare' | 'open'): Blocks => ({
+  y0: g.y0, height: g.height,
+  state: (x, y, z) => {
+    const on = y === 63 && x >= RING_BOX.x1 && x <= RING_BOX.x2 && z >= RING_BOX.z1 && z <= RING_BOX.z2
+      && (x === RING_BOX.x1 || x === RING_BOX.x2 || z === RING_BOX.z1 || z === RING_BOX.z2);
+    if (on && how === 'bare') return 'air';
+    if (how === 'open' && x === RING_GATE.x && y === RING_GATE.y && z === RING_GATE.z) return 'oak_fence_gate[facing=south,in_wall=false,open=true,powered=false]';
+    return g.state(x, y, z);
+  }
+});
+
+test('yardWay with the portal\'s ring whole (Nov 28, tests/fixtures/yard-2026-11-28.json): from the east gate the way keeps 1 off the ring\'s fence and 5 off its gate and lane, and passes 2 off the fence where the dry trip\'s game stepped (45 cells; 5 off the whole fence made it 47); the portal behind the fence is no hazard to a stand outside it; the ring read open or gone, or its gate not given, keeps the old rule; no ring and the portal bare: refused', (t) => {
+  const d = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'tests', 'fixtures', 'yard-2026-11-28.json'), 'utf8')) as { ground: Parameters<typeof Ground.fromDump>[0] };
+  const g = Ground.fromDump(d.ground), east = NOV28_GATES.east;
+  t.is(g.state(RING_GATE.x, RING_GATE.y, RING_GATE.z), 'oak_fence_gate[facing=south,in_wall=false,open=false,powered=false]');
+  // the old rule (`ring` alone): 5 off the whole fence, round by x -549
+  const old = yardWay(g, east, NOV28_SOUT, { yard: NOV28_YARD, ring: RING_BOX });
+  t.like(old, { ok: true, len: 47 });
+  if (old.ok) t.true(old.cells.every(c => offBox(RING_BOX, c) >= 5));
+  // the ring whole: shorter, by the fence, never beside it, and well off its gate
+  const whole = yardWay(g, east, NOV28_SOUT, { yard: NOV28_YARD, ring: RING_BOX, ringGate: RING_GATE });
+  t.like(whole, { ok: true });
+  if (!whole.ok) return;
+  t.log(`east: ${whole.len} cells, ${whole.cells.map(c => `${c.x},${c.z}`).join(' ')}`);
+  t.true(old.ok && whole.len < old.len, `${whole.len} cells`);
+  t.true(whole.cells.some(c => key(c) === '-553,63,2147'), 'by the cell the dry trip\'s game left the lead\'s way');
+  t.is(Math.min(...whole.cells.map(c => offBox(RING_BOX, c))), 1.5, '2 off the fence at the nearest');
+  t.true(whole.cells.every(c => offBox(RING_LANE, c) >= 5), '5 off the ring\'s gate and its lane');
+  // the lead rules 1 off the fence: the open portal's 5 clear, unless the ring holds the villager out (from inside it, still)
+  t.like(stand(g, -554, 63, 2147, 'lead'), { why: 'hazard', what: 'a portal' });
+  t.like(stand(g, -554, 63, 2147, 'lead', { ringed: RING_BOX }), { x: -554, y: 63, z: 2147, f: 63 });
+  t.like(stand(g, -557, 63, 2146, 'game'), { f: 63 }, 'a cell inside the ring');
+  t.like(stand(g, -557, 63, 2146, 'lead', { ringed: RING_BOX }), { why: 'hazard', what: 'a portal' });
+  // no ring (the dry trip's own call): refused, as it was; the ring's fence gone too, the same
+  const none = yardWay(g, east, NOV28_SOUT, { yard: NOV28_YARD });
+  t.like(none, { ok: false });
+  t.regex((none as { text: string }).text, /^the game's way leaves the lead's by \(-553, 63, 2147\): .*a portal by the way at \(-559, 64, 2147\)$/);
+  const bare = yardWay(ringAs(g, 'bare'), east, NOV28_SOUT, { yard: NOV28_YARD });
+  t.like(bare, { ok: false });
+  t.regex((bare as { text: string }).text, /a portal by the way/);
+  // the ring's zones given, the ground not whole (its fence gone, its gate open): the old rule, as `ring` alone
+  for (const how of ['bare', 'open'] as const) {
+    const w = yardWay(ringAs(g, how), east, NOV28_SOUT, { yard: NOV28_YARD, ring: RING_BOX, ringGate: RING_GATE });
+    t.deepEqual(w.ok && w.cells, old.ok && old.cells, how);
+  }
+  // the gate given at a corner (or off the ring's sides): no whole ring known
+  const corner = yardWay(g, east, NOV28_SOUT, { yard: NOV28_YARD, ring: RING_BOX, ringGate: { x: -564, y: 63, z: 2149 } });
+  t.deepEqual(corner.ok && corner.cells, old.ok && old.cells);
+});
+
+onDryDump('yardWay on the first dry trip\'s ground (Nov 28 dump): from the east and the south gate to S_out (-554, 63, 2139), ok with the ring whole and shorter than 5 off its whole fence (PREP\'s 47 and 75), by the fence; refused with no ring and the portal bare', (t) => {
+  const g = dryDump();
+  for (const side of ['east', 'south'] as const) {
+    const gate = NOV28_GATES[side];
+    const old = yardWay(g, gate, NOV28_SOUT, { yard: NOV28_YARD, ring: RING_BOX });
+    t.like(old, { ok: true, len: side === 'east' ? 47 : 75 }, `${side}, the old rule`);
+    const whole = yardWay(g, gate, NOV28_SOUT, { yard: NOV28_YARD, ring: RING_BOX, ringGate: RING_GATE });
+    t.like(whole, { ok: true }, side);
+    if (!whole.ok || !old.ok) continue;
+    t.log(`${side}: ${whole.len} cells, nearest the fence ${Math.min(...whole.cells.map(c => offBox(RING_BOX, c)))}`);
+    t.true(whole.len < old.len, `${side}: ${whole.len} cells`);
+    t.true(whole.cells.some(c => offBox(RING_BOX, c) < 5), `${side}: by the fence, nearer than the old 5`);
+    t.true(whole.cells.every(c => offBox(RING_BOX, c) >= 1 && offBox(RING_LANE, c) >= 5), `${side}: 1 off the fence, 5 off the gate's lane`);
+    const bare = yardWay(ringAs(g, 'bare'), gate, NOV28_SOUT, { yard: NOV28_YARD });
+    t.like(bare, { ok: false }, side);
+    t.regex((bare as { text: string }).text, /a portal by the way at \(-559, 64, 2147\)/, side);
+  }
 });
 
 test('the bot\'s scaffold in the yard is no floor to the lead rules, unless it is recorded; a yard spot goes on its lawn or walk', (t) => {
