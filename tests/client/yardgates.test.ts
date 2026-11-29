@@ -2,8 +2,8 @@ import test from 'ava';
 import type { GoalContext, Snapshot } from '../../src/client/brain/goals.js';
 import type { Pos, WorldMemory } from '../../src/client/brain/memory.js';
 import type { InventoryItem } from '../../src/client/tools.js';
-import { gateRead, gatesRead, inByGate, leaveYard, onYardFence, openGate, outByGate, outOfPen, penFences, shutGate, shutNow, strictGates, strictSet, throughPenGate, yardWhy, type PenWay } from '../../src/client/brain/yardgates.js';
-import { inHallOrLock } from '../../src/client/brain/fetch.js';
+import { WARD_WAITS, gateRead, gatesRead, inByGate, leaveYard, onYardFence, openGate, outByGate, outOfPen, penFences, shutGate, shutNow, strictGates, strictSet, throughPenGate, yardWhy, type PenWay } from '../../src/client/brain/yardgates.js';
+import { inHallOrLock, type FetchMemory, type Ward } from '../../src/client/brain/fetch.js';
 import { lockOf } from '../../src/client/brain/villagerwalk.js';
 import { brainRun } from '../../src/client/tools.js';
 import { H as HALL_GATE, P as LOCK_GATE, YARD_GATES as LIVE_GATES, isOpen, yard, type Pasture } from '../helpers/pasture.js';
@@ -323,6 +323,103 @@ test('a side walk goes out by that side\'s own gate only: with it shut, not roun
   t.truthy(out.gate);
   t.not(out.gate, GATES.east);
   t.deepEqual(place.me.climbs, []);
+});
+
+const pos = (x: number, y: number, z: number): Pos => ({ x, y, z });
+/**
+ * Wards of the villager fetch's on the bot's records (astray unless `where` says), the records' place `rec`; the
+ * bridge's look (world.entities) sees each where `at()` says (undefined: not seen), or fails (`blind`). Every call
+ * after is written down: a walk as `goto x,y,z`, a read as `read x,y,z`, the rest by name.
+ */
+function wards(b: ReturnType<typeof bot>, ws: { uuid: string; rec: Pos; at?: () => Pos | undefined; where?: Ward['where'] }[], o: { blind?: boolean } = {}): string[] {
+  const now = b.ctx.s.now;
+  b.world.fetch = {
+    v: 1, method: 'lure', journal: [], nextId: 1,
+    wards: ws.map(w => ({ key: w.uuid, uuid: w.uuid, from: { site: 'village -720,2128', at: { x: -720, y: 63, z: 2128 } }, since: now, bell: true, where: w.where ?? 'astray', last: { at: { ...w.rec }, t: now, tod: 1000, health: 20, profession: 'none' }, health0: 20 }))
+  } as FetchMemory;
+  const call = b.ctx.call, calls: string[] = [];
+  b.ctx.call = (async (method: string, p: Record<string, unknown> = {}) => {
+    calls.push(method === 'goto' ? `goto ${p.x},${p.y},${p.z}` : method === 'world.region' ? `read ${p.x},${p.y},${p.z}` : method);
+    if (method === 'world.entities') {
+      if (o.blind) throw new Error('no answer');
+      return { entities: ws.flatMap(w => { const at = (w.at ?? (() => w.rec))(); return at ? [{ name: 'villager', uuid: w.uuid, position: { ...at } }] : []; }) };
+    }
+    return call(method, p);
+  }) as GoalContext['call'];
+  return calls;
+}
+
+test.serial('S1 live trip 3: a loose ward (astray, or led with nobody at it) within 16 of a yard gate: the ordinary walks out and in take another gate; with every gate they may take by it they wait a minute at most, then go by the one farthest from it, shut behind at once', async (t) => {
+  const slept: number[] = [];
+  WARD_WAITS.sleep = async ms => { slept.push(ms); };
+  t.teardown(() => { delete WARD_WAITS.sleep; });
+  const U = '1a552f72-0000-4000-8000-000000000001';
+  // out toward the east (the deep trip's mine start), the ward 8 off the east gate outside: by the next on the way, the west
+  const east = bot({ ...HOME });
+  wards(east, [{ uuid: U, rec: pos(-528, 63, 2189), at: () => ({ x: -527.5, y: 63, z: 2189.5 }) }]);
+  t.like(await leaveYard(east.ctx, { x: -493, z: 2183 }), { gate: GATES.west });
+  t.deepEqual(east.me.walks, cells('west', false));
+  t.deepEqual(east.me.said, ['the east gate (-533, 63, 2183) within 16 of a loose ward (ward 1a552f72 at (-528, 63, 2189)): by another gate', 'out of the yard by its west gate (-565, 63, 2183)']);
+  // the shelter's walk home from the lake shore, the ward inside the fence 6 off the east gate (as the yard's alley held
+  // it on Nov 29): in by the west gate, not the east one by it
+  const shore = bot({ x: -528, y: 63, z: 2200 });
+  wards(shore, [{ uuid: U, rec: pos(-538, 63, 2180), at: () => ({ x: -538.5, y: 63, z: 2180.5 }) }]);
+  t.deepEqual(await walkHome(shore.ctx, { timeoutMs: 600_000 }), { ok: true, text: 'Home' });
+  t.deepEqual(shore.me.said.slice(0, 2), ['the east gate (-533, 63, 2183) within 16 of a loose ward (ward 1a552f72 at (-539, 63, 2180)): by another gate', 'into the yard by its west gate (-565, 63, 2183)']);
+  t.false(shore.me.walks.some(w => w.startsWith('-535,63,2183') || w.startsWith('-531,63,2183')), shore.me.walks.join(', '));
+  t.deepEqual(slept, [], 'another gate: no wait');
+  // a side walk north (the wood trip's) with the ward 4 inside the north gate, and staying: a minute in looks 5 s apart,
+  // then by the north gate all the same, the gate read shut right after the passage's last step
+  const north = bot({ ...HOME });
+  const calls = wards(north, [{ uuid: U, rec: pos(-549, 63, 2123), at: () => ({ x: -548.5, y: 63, z: 2123.5 }) }]);
+  t.like(await leaveYard(north.ctx, 'north'), { gate: GATES.north });
+  t.deepEqual(slept, new Array(12).fill(5000), 'a minute, a look every 5 s');
+  t.deepEqual(north.me.walks, cells('north', false));
+  t.deepEqual(north.me.said, [
+    'the north gate (-549, 63, 2119) within 16 of a loose ward (ward 1a552f72 at (-549, 63, 2123)): every gate the walk may take, the walk waits',
+    'after 60 s the north gate (-549, 63, 2119) still within 16 of a loose ward (ward 1a552f72 at (-549, 63, 2123)): by the north gate, the farthest from it, shut behind at once',
+    'out of the yard by its north gate (-549, 63, 2119)'
+  ]);
+  t.is(calls[calls.lastIndexOf('goto -549,63,2117') + 1], 'read -549,63,2119', 'the gate read (and shut) at once after the passage');
+  // the same, the ward walking off 15 s on: by the north gate then, no longer than that
+  slept.length = 0;
+  let off = false;
+  WARD_WAITS.sleep = async ms => { slept.push(ms); if (slept.length === 3) off = true; };
+  const goes = bot({ ...HOME });
+  wards(goes, [{ uuid: U, rec: pos(-549, 63, 2123), at: () => (off ? { x: -548.5, y: 63, z: 2160.5 } : { x: -548.5, y: 63, z: 2123.5 }) }]);
+  t.like(await leaveYard(goes.ctx, 'north'), { gate: GATES.north });
+  t.deepEqual(slept, [5000, 5000, 5000]);
+  t.is(goes.me.said[1], 'the north gate (-549, 63, 2119) free of the loose ward after 15 s');
+  // every gate by one (four wards astray round the yard): after the minute, in by the gate farthest from them (the
+  // north, 13 off its ward), not the east one on the way (3 off)
+  slept.length = 0;
+  WARD_WAITS.sleep = async ms => { slept.push(ms); };
+  const ring = bot({ x: -528, y: 63, z: 2200 });
+  wards(ring, [
+    { uuid: U, rec: pos(-530, 63, 2183) }, { uuid: '1b-west', rec: pos(-571, 63, 2183) },
+    { uuid: '1c-south', rec: pos(-549, 63, 2224) }, { uuid: '1d-north', rec: pos(-549, 63, 2106) }
+  ]);
+  t.like(await inByGate(ring.ctx, 540_000), { gate: GATES.north });
+  t.is(slept.reduce((a, b) => a + b, 0), 60_000);
+  t.regex(ring.me.said[1], /^after 60 s the east gate .* still within 16 of a loose ward .*: by the north gate, the farthest from it, shut behind at once$/);
+  t.deepEqual(ring.me.said[2], 'into the yard by its north gate (-549, 63, 2119)');
+  t.deepEqual([east, shore, north, goes, ring].flatMap(b => b.me.climbs), []);
+});
+
+test.serial('a ward that is no loose ward keeps no walk off a gate: one in the lock, or not seen where a look that answered would see it; a look that fails leaves it where the records have it', async (t) => {
+  WARD_WAITS.sleep = async () => undefined;
+  t.teardown(() => { delete WARD_WAITS.sleep; });
+  const U = '1a552f72-0000-4000-8000-000000000001', BY_EAST = pos(-528, 63, 2189);
+  const runs: [string, (b: ReturnType<typeof bot>) => void, Pos][] = [
+    ['in the lock (its gates hold it)', b => { wards(b, [{ uuid: U, rec: BY_EAST, where: 'lock' }]); }, GATES.east],
+    ['not seen, its record within a look\'s sight', b => { wards(b, [{ uuid: U, rec: BY_EAST, at: () => undefined }]); }, GATES.east],
+    ['the look failed: where the records have it', b => { wards(b, [{ uuid: U, rec: BY_EAST }], { blind: true }); }, GATES.west]
+  ];
+  for (const [name, set, gate] of runs) {
+    const b = bot({ ...HOME });
+    set(b);
+    t.like(await leaveYard(b.ctx, { x: -493, z: 2183 }), { gate }, name);
+  }
 });
 
 test('the food hunt, hungry with no game round home: out by each side\'s gate to look along it, and from there no further than the leash is from home', async (t) => {

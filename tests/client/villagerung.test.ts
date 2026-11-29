@@ -665,6 +665,36 @@ test('a part look that counts fewer villagers in the whole look\'s area than tha
   t.like(floorOk(taken.site, T0), { ok: true, left: 1 });
 });
 
+test('a part look whose own site is someone\'s, though it covers not the bell (70 off, its area short of it; or 90 off with none), never gives its word up: the look\'s word is written as ever, someone\'s kept and the village with it; from the free site the word stands, the site someone\'s 90 off as it was, and the one 70 off, inside the ground the look judged on, takes the village in', (t) => {
+  const word: NonNullable<VillageSite['judged']> = { at: T0 - 2 * HOUR, kind: 'theirs', why: '2 villagers used by a player: Bob0, Bob1 (named)', rule: 'villager', v: JUDGE_V };
+  const theirsAt = (x: number, area?: VillageSite['area']): VillageSite => ({ x, y: 70, z: 2255, villagers: 2, seenAt: T0 - 2 * HOUR, judged: { ...word }, ...(area ? { area } : {}) });
+  const part = partLook(129, 132);
+  for (const [what, mine] of [
+    ['70 off, its area short of the bell', theirsAt(-763, { x1: -790, z1: 2230, x2: -757, z2: 2280 })],
+    ['90 off, no area', theirsAt(-783)]
+  ] as const) {
+    const w = world({ fetch: lureRecord(), sites: [freeSite(WEST), structuredClone(mine)] });
+    t.is(peekVillages(w).sites.length, 2, `${what}: two villages as it stands`);
+    noteVerdict(w, w.villages!.sites[1], part, judgeVillage(part), T0);
+    const sites = peekVillages(w).sites;
+    t.deepEqual(sites.map(q => q.judged), [word], `${what}: someone's, the village's one word`);
+    t.false(siteOpen(sites[0], HOME, T0, 'lure'), what);
+    t.like(lureSite(look(7000), w), { why: 'no village known open to a trip (the searches go on)' }, `${what}: no trip prepared on it`);
+  }
+  // the same look from the free site's own run: the word stands, and the site someone's 90 off (no part of the
+  // ground it judged on) is as it was
+  const far = theirsAt(-783);
+  const w = world({ fetch: lureRecord(), sites: [freeSite(WEST), structuredClone(far)] });
+  noteVerdict(w, w.villages!.sites[0], part, judgeVillage(part), T0);
+  const [west, theirs] = peekVillages(w).sites;
+  t.like(west, { x: WEST.x, z: WEST.z, judged: { kind: 'free' }, partial: { chunks: 129, of: 132, n: 1 } });
+  t.deepEqual(theirs, far);
+  // (the one 70 off lies in that ground, x -773 on: a site of the village, and the fold keeps its word first)
+  const near = world({ fetch: lureRecord(), sites: [freeSite(WEST), theirsAt(-763, { x1: -790, z1: 2230, x2: -757, z2: 2280 })] });
+  noteVerdict(near, near.villages!.sites[0], part, judgeVillage(part), T0);
+  t.deepEqual(peekVillages(near).sites.map(q => q.judged), [word]);
+});
+
 test('LIVE Nov 29 05:07Z on: a villager seen at the village\'s edge after a part look left its whole look\'s word standing (x -765, outside the area that look drew, 72 from the bell) is this village, not a site of its own looked at again the same day', (t) => {
   // (the area the whole look drew, 121 chunks)
   const w = world({ fetch: lureRecord(), sites: [{ ...freeSite(WEST), area: { x1: -760, z1: 2202, x2: -636, z2: 2325 } }] });

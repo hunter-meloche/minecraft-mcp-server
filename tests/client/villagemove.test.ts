@@ -2791,40 +2791,68 @@ test('Nov 29: a look\'s viewpoints aim at the part of the box not seen yet (the 
   t.deepEqual(viewpointsFrom(WEST_BOX, [{ x: -693, z: 2262 }], []), []);
 });
 
+/**
+ * The west village through a stand-in bridge for lookVillage: its bell, the four beds at the corners of its area, its
+ * seven villagers by the bell; the bot from `start`, each goto taken to its end (`walks`). foreign.marks keeps the
+ * chunks its scans looked at, a scan where the bot stands at each ask (as Foreign.fresh), on top of `seen` (those an
+ * earlier look of the client's session saw: Foreign.java keeps them until a restart), and names a box's chunks unseen
+ * (`named`: a jar since Nov 29; else an older jar's, which names none).
+ */
+function westBridge(start: Pos, named: boolean, seen: readonly ChunkAt[] = []): { ctx: GoalContext; walks: { x: number; z: number }[] } {
+  const bell = { x: -693, y: 69, z: 2262 };
+  const marks = [{ ...bell, name: 'bell' }, ...[[-749, 2228], [-658, 2228], [-749, 2301], [-658, 2301]].map(([x, z]) => ({ x, y: 68, z, name: 'white_bed' }))];
+  const villagers: Seen[] = [0, 1, 2, 3, 4, 5, 6].map(i => ({ id: 300 + i, name: 'villager', position: { x: bell.x + 3 + 2 * i, y: 69, z: bell.z - 4 + i }, profession: 'none', level: 1 }));
+  let pos = { ...start };
+  const looked = new Set<string>(seen.map(c => `${c[0]},${c[1]}`));
+  const walks: { x: number; z: number }[] = [];
+  const ctx = {
+    s: snap(KIT()), world: hallWorld(), signal: new AbortController().signal, progress: () => undefined, gain: () => undefined,
+    status: async () => ({ inWorld: true, position: { ...pos }, timeOfDay: 1000, dimension: 'overworld', spawn: { ...SPAWN } }),
+    act: async () => ({ ok: true, text: '' }),
+    call: async (m: string, p: Record<string, unknown> = {}) => {
+      if (m === 'goto') { pos = { x: Number(p.x), y: 69, z: Number(p.z) }; walks.push({ x: pos.x, z: pos.z }); return { arrived: true }; }
+      if (m === 'world.entities') return { entities: villagers.filter(v => horiz(v.position!, pos) <= Number(p.maxDistance ?? 32)) };
+      if (m === 'foreign.marks') {
+        for (const c of chunksOf({ x1: pos.x - 48, z1: pos.z - 48, x2: pos.x + 48, z2: pos.z + 48 })) looked.add(`${c[0]},${c[1]}`);
+        if (p.match) return { at: marks.map(b => ({ ...b })) };
+        const box = chunksOf({ x1: Number(p.x1), z1: Number(p.z1), x2: Number(p.x2), z2: Number(p.z2) });
+        const unseen = box.filter(c => !looked.has(`${c[0]},${c[1]}`));
+        return { kinds: {}, ominous: {}, chunks: box.length - unseen.length, of: box.length, ...(named ? { unseen } : {}) };
+      }
+      if (m === 'foreign.banners') return { at: [] };
+      if (m === 'foreign.zones') return { zones: [] };
+      return {};
+    }
+  } as unknown as GoalContext;
+  return { ctx, walks };
+}
+
 test.serial('Nov 29: the look walks toward the chunks the bridge names unseen (foreign.marks `unseen`) and sees all of the west village\'s 132 from a start by its corner; an older jar\'s look reckons them from where it stood, and sees it all too', async (t) => {
   for (const named of [true, false]) {
-    const bell = { x: -693, y: 69, z: 2262 };
-    const marks = [{ ...bell, name: 'bell' }, ...[[-749, 2228], [-658, 2228], [-749, 2301], [-658, 2301]].map(([x, z]) => ({ x, y: 68, z, name: 'white_bed' }))];
-    const villagers: Seen[] = [0, 1, 2, 3, 4, 5, 6].map(i => ({ id: 300 + i, name: 'villager', position: { x: bell.x + 3 + 2 * i, y: 69, z: bell.z - 4 + i }, profession: 'none', level: 1 }));
-    let pos = { x: -730, y: 69, z: 2285 };
-    // (the bridge's record of the chunks its scans looked at: a scan where the bot stands at each ask, as Foreign.fresh)
-    const looked = new Set<string>();
-    const walks: { x: number; z: number }[] = [];
-    const ctx = {
-      s: snap(KIT()), world: hallWorld(), signal: new AbortController().signal, progress: () => undefined, gain: () => undefined,
-      status: async () => ({ inWorld: true, position: { ...pos }, timeOfDay: 1000, dimension: 'overworld', spawn: { ...SPAWN } }),
-      act: async () => ({ ok: true, text: '' }),
-      call: async (m: string, p: Record<string, unknown> = {}) => {
-        if (m === 'goto') { pos = { x: Number(p.x), y: 69, z: Number(p.z) }; walks.push({ x: pos.x, z: pos.z }); return { arrived: true }; }
-        if (m === 'world.entities') return { entities: villagers.filter(v => horiz(v.position!, pos) <= Number(p.maxDistance ?? 32)) };
-        if (m === 'foreign.marks') {
-          for (const c of chunksOf({ x1: pos.x - 48, z1: pos.z - 48, x2: pos.x + 48, z2: pos.z + 48 })) looked.add(`${c[0]},${c[1]}`);
-          if (p.match) return { at: marks.map(b => ({ ...b })) };
-          const box = chunksOf({ x1: Number(p.x1), z1: Number(p.z1), x2: Number(p.x2), z2: Number(p.z2) });
-          const unseen = box.filter(c => !looked.has(`${c[0]},${c[1]}`));
-          return { kinds: {}, ominous: {}, chunks: box.length - unseen.length, of: box.length, ...(named ? { unseen } : {}) };
-        }
-        if (m === 'foreign.banners') return { at: [] };
-        if (m === 'foreign.zones') return { zones: [] };
-        return {};
-      }
-    } as unknown as GoalContext;
-    const look = await lookVillage(ctx, { ...pos }, T0, () => false);
+    const start = { x: -730, y: 69, z: 2285 };
+    const { ctx, walks } = westBridge(start, named);
+    const look = await lookVillage(ctx, { ...start }, T0, () => false);
     t.deepEqual(look.looked, { chunks: 132, of: 132 }, `${named ? 'named' : 'an older jar'}: ${JSON.stringify(walks)}`);
     t.true(walks.length <= VIEWPOINTS);
     t.is(look.cut, undefined);
     t.like(judgeVillage(look), { kind: 'free' });
   }
+});
+
+test.serial('Nov 29: the look walks toward what the bridge names unseen, not what its own stands leave: all but the east edge of the west village\'s 132 chunks seen by an earlier look of the client\'s session, a look begun at the bell walks east only, two walks, and sees it all; an older jar\'s look, which hears no names, walks west first', async (t) => {
+  const bell = { x: -693, y: 69, z: 2262 };
+  // (all but the box's two east columns of chunks, x -640..-609: seen before)
+  const west = chunksOf(WEST_BOX).filter(c => c[0] < -40);
+  t.is(west.length, 110);
+  const named = westBridge(bell, true, west);
+  const look = await lookVillage(named.ctx, { ...bell }, T0, () => false);
+  t.deepEqual(look.looked, { chunks: 132, of: 132 }, JSON.stringify(named.walks));
+  t.deepEqual(named.walks, [{ x: -658, z: 2301 }, { x: -658, z: 2228 }], 'its east corners, the farthest first');
+  const older = westBridge(bell, false, west);
+  const look2 = await lookVillage(older.ctx, { ...bell }, T0, () => false);
+  t.deepEqual(look2.looked, { chunks: 132, of: 132 }, JSON.stringify(older.walks));
+  t.deepEqual(older.walks[0], { x: -749, z: 2301 }, 'its stands leave the west unseen: a corner there first');
+  t.true(older.walks.length > named.walks.length, `${JSON.stringify(older.walks)} / ${JSON.stringify(named.walks)}`);
 });
 
 test('D1 fix: a re-look keeps the walk home: no viewpoint walked to that the day would not bring it home from; a village found too late in the day is looked at on the next run, from that stop', async (t) => {

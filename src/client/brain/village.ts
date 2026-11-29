@@ -771,7 +771,8 @@ const gist = (s: unknown) => String(s).replace(/-?\d+(\.\d+)?/g, '#');
  * Under the lure, the village's site whose free word a look leaves standing (pure), or undefined (the look's word is
  * written as ever). The look's only finding is what it could not see: the judge's "not all of it seen yet", its bell
  * seen, every call answered. The word is a WHOLE look's free one (wholeFree) on a site that is this village (one
- * covering the bell seen; none of its sites someone's). What this look saw, judged on the whole look's area
+ * covering the bell seen; none of its sites someone's, nor the look's own site, wherever it stands: the rule moves that
+ * one to the bell with its word given up, and never a word someone's). What this look saw, judged on the whole look's area
  * (judgeOnWhole), finds nothing that changes the word: free (no trading setup in use, no illagers by it, not by the
  * spawn), VILLAGE_MIN or more villagers in that area (the floor of 5) and no fewer than the whole look counted less the
  * takes since (its count for the floor stands: fetch.ts floorOk, and the trip's survey, read it; whole 7 and 5 seen gave
@@ -786,8 +787,11 @@ const gist = (s: unknown) => String(s).replace(/-?\d+(\.\d+)?/g, '#');
 export function freeStands(sites: readonly VillageSite[], site: VillageSite, look: VillageLook, v: Verdict, now: number): VillageSite | undefined {
   if (v.kind !== 'wait' || !v.unseen || look.unread?.length || !look.bells.length) return undefined;
   const bell = look.bells[0], all = sites.includes(site) ? sites : [site, ...sites];
-  // (a site of the village someone's makes it someone's: the fold puts that word first)
-  if (all.some(q => q.judged?.kind === 'theirs' && covers(q, bell))) return undefined;
+  // (a site of the village someone's makes it someone's: the fold puts that word first. And the look's own site
+  // someone's, though it covers not the bell (more than SAME_VILLAGE off, its area short of it): the word stands, never
+  // dropped by the move to the bell; the look's word is written as ever (villagemove.ts noteVerdict: a word someone's
+  // kept, but one today's judge may undo: rejudge))
+  if (site.judged?.kind === 'theirs' || all.some(q => q.judged?.kind === 'theirs' && covers(q, bell))) return undefined;
   const free = [site, ...all].find(q => wholeFree(q, now) && covers(q, bell));
   if (!free || !areaOk(free.area)) return undefined;
   if (fin(free.bells) && free.bells > 0 && !look.bells.some(b => Math.abs(b.x - free.x) <= 1 && Math.abs(b.y - free.y) <= 1 && Math.abs(b.z - free.z) <= 1)) return undefined;

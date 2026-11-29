@@ -11,7 +11,26 @@ import { explainIdle, idleOf, tally, tallyRoll, todayLine, type IdleCause } from
 import type { Run } from '../../src/client/brain/loops.js';
 
 const reply = (text: string) => ({ content: [{ type: 'text' as const, text }] });
-const settle = () => new Promise(r => setTimeout(r, 20));
+/** The brain's own state the waits below read: a tick under way, one asked for to follow it, one set to follow (brain.ts soon). */
+const inside = (brain: Brain) => brain as unknown as { ticking: boolean; again: boolean; chained?: unknown };
+/**
+ * The brain's work after a tick or a run's end, done: 20 ms; then, given the brain, by its own state, not by a time:
+ * the event loop turned over until no tick is under way, none is asked for and none set to follow, three turns
+ * running (at most 10 s of real time, after which the test's own checks say what did not come). A hold let go early
+ * asks for the tick that starts its goal at once (a setTimeout 0), and under the whole suite's load the bare 20 ms
+ * timer fired before it: Node runs every timer due in one duration's list before the next list's, and another test's
+ * 20 ms timer due first put this one ahead of the brain's 0 ms one.
+ */
+const settle = async (brain?: Brain) => {
+  await new Promise(r => setTimeout(r, 20));
+  if (!brain) return;
+  const by = Date.now() + 10_000;
+  for (let calm = 0; calm < 3 && Date.now() < by;) {
+    await new Promise(r => setImmediate(r));
+    const b = inside(brain);
+    calm = b.ticking || b.again || b.chained ? 0 : calm + 1;
+  }
+};
 
 /** 14:00:00 UTC: the log's lines and the "held until" times below read from here. */
 const T0 = Date.UTC(2026, 10, 10, 14, 0, 0);
@@ -697,12 +716,12 @@ test('the hand-over books each moment once: the next run sets out in the second 
   });
   const brain = new Brain(rt, { tickMs: 1e9, now: () => clock, goals: [job('first', 9), job('second', 5)] });
   brain.setEnabled(true);
-  await brain.tick(); await settle();
+  await brain.tick(); await settle(brain);
   clock += 5000; await brain.tick();
-  clock += 2000; finish(); await settle(); // 7 s in, between two ticks; no tick() from here to the next run
+  clock += 2000; finish(); await settle(brain); // 7 s in, between two ticks; no tick() from here to the next run
   t.deepEqual(recent(brain).slice(-2), ['14:00:07 done first in 7s: slow done', '14:00:07 start second: once']);
   clock += 5000; await brain.tick();
-  clock += 1000; finish(); await settle(); // 6 s on; the look that follows finds nothing to do
+  clock += 1000; finish(); await settle(brain); // 6 s on; the look that follows finds nothing to do
   t.is(recent(brain).at(-1), '14:00:13 done second in 6s: slow done');
   t.deepEqual(today(brain), { day: 0, workMs: 13_000, idleMs: 0, emptyMs: 0, by: {} });
   clock += 5000; await brain.tick();
@@ -741,8 +760,8 @@ test('a minute of idle time on a hold lets one ordinary hold go early: once, its
   const flaky: Goal = { name: 'flaky', priority: 5, wants: () => 'wants', timeoutMs: 60_000, retryMs: 90_000, run: async () => { runs++; throw new Error('in the way'); } };
   const brain = new Brain(rt, { tickMs: 1e9, now: () => clock, goals: [flaky] });
   brain.setEnabled(true);
-  const ticks = async (n: number) => { for (let i = 0; i < n; i++) { clock += 5000; await brain.tick(); } await settle(); };
-  await brain.tick(); await settle();
+  const ticks = async (n: number) => { for (let i = 0; i < n; i++) { clock += 5000; await brain.tick(); } await settle(brain); };
+  await brain.tick(); await settle(brain);
   t.is(statusLine(brain, 'Blocked:'), 'Blocked: flaky held until 14:01 (failed: in the way)');
   await ticks(11); // 55 s of standing about for it
   t.is(runs, 1);
@@ -793,8 +812,8 @@ test('a goal let go early may be let go early again once a hold on it has run it
   };
   const brain = new Brain(rt, { tickMs: 1e9, now: () => clock, goals: [flaky] });
   brain.setEnabled(true);
-  const ticks = async (n: number) => { for (let i = 0; i < n; i++) { clock += 5000; await brain.tick(); } await settle(); };
-  await brain.tick(); await settle();
+  const ticks = async (n: number) => { for (let i = 0; i < n; i++) { clock += 5000; await brain.tick(); } await settle(brain); };
+  await brain.tick(); await settle(brain);
   await ticks(12); // 14:01:00: let go early, and it fails again
   t.is(runs, 2);
   await ticks(17); // to 14:02:25: held, and not let go a second time
@@ -822,10 +841,10 @@ test('a minute of idle time lets go of a stuck stop\'s hold as it does of a fail
   const walk: Goal = { name: 'walk', priority: 5, wants: () => 'test', run: async ctx => (await ctx.act('slow')).text, timeoutMs: 60 * 60_000, retryMs: 1000 };
   const brain = new Brain(rt, { tickMs: 1e9, now: () => clock, goals: [walk] });
   brain.setEnabled(true);
-  const ticks = async (n: number) => { for (let i = 0; i < n; i++) { clock += 5000; await brain.tick(); } await settle(); };
+  const ticks = async (n: number) => { for (let i = 0; i < n; i++) { clock += 5000; await brain.tick(); } await settle(brain); };
   /** The run in hand stands for 3 minutes with Baritone at work, and the watchdog stops it. */
-  const stick = async () => { clock += 60_000; await brain.tick(); clock += 3.1 * 60_000; await brain.tick(); await settle(); };
-  await brain.tick(); await settle();
+  const stick = async () => { clock += 60_000; await brain.tick(); clock += 3.1 * 60_000; await brain.tick(); await settle(brain); };
+  await brain.tick(); await settle(brain);
   await stick();
   t.is(statusLine(brain, 'Blocked:'), 'Blocked: walk held until 14:07 (stuck)'); // 3 minutes from 14:04:06
   await ticks(11); // 55 s of standing about for it
@@ -853,8 +872,8 @@ test('a minute of idle time lets go of the hold of a run that ran out of time: o
   const slowpoke: Goal = { name: 'slowpoke', priority: 5, wants: () => 'test', run: async ctx => (await ctx.act('slow')).text, timeoutMs: 10_000, retryMs: 120_000 };
   const brain = new Brain(rt, { tickMs: 1e9, now: () => clock, goals: [slowpoke] });
   brain.setEnabled(true);
-  const ticks = async (n: number) => { for (let i = 0; i < n; i++) { clock += 5000; await brain.tick(); } await settle(); };
-  await brain.tick(); await settle();
+  const ticks = async (n: number) => { for (let i = 0; i < n; i++) { clock += 5000; await brain.tick(); } await settle(brain); };
+  await brain.tick(); await settle(brain);
   await ticks(3); // 15 s into a run that has 10
   t.is(statusLine(brain, 'Blocked:'), 'Blocked: slowpoke held until 14:02 (timed out)'); // 2 minutes from 14:00:15
   await ticks(11);
@@ -883,11 +902,11 @@ test('the early release leaves a loop hold alone, and a held goal that has nothi
   const spin: Goal = { name: 'spin', priority: 5, wants: () => 'wants', run: async () => { runs++; return 'nothing to show'; }, timeoutMs: 60_000, retryMs: 1000 };
   const round = new Brain(spinning.rt, { tickMs: 1e9, now: () => clock, goals: [spin] });
   round.setEnabled(true);
-  await round.tick(); await settle();
-  for (let i = 0; i < 3; i++) { clock += 5000; await round.tick(); await settle(); }
+  await round.tick(); await settle(round);
+  for (let i = 0; i < 3; i++) { clock += 5000; await round.tick(); await settle(round); }
   t.is(statusLine(round, 'Blocked:'), 'Blocked: spin held until 14:10 (loop: spinning)');
   for (let i = 0; i < 20; i++) { clock += 5000; await round.tick(); } // 100 s of standing about for it
-  await settle();
+  await settle(round);
   t.is(statusLine(round, 'Now:'), 'Now: idle (hold): spin held until 14:10 (loop: spinning).');
   t.is(runs, 4);
   t.deepEqual(freed(round), []);
@@ -902,15 +921,15 @@ test('the early release leaves a loop hold alone, and a held goal that has nothi
   const haul: Goal = { name: 'haul', priority: 5, wants: () => (more ? 'a load waits' : null), run: async () => { runs++; throw new Error('lost the way'); }, timeoutMs: 60_000, retryMs: 300_000 };
   const brain = new Brain(quiet.rt, { tickMs: 1e9, now: () => clock, goals: [haul] });
   brain.setEnabled(true);
-  await brain.tick(); await settle();
+  await brain.tick(); await settle(brain);
   more = false;
   for (let i = 0; i < 14; i++) { clock += 5000; await brain.tick(); } // 70 s
-  await settle();
+  await settle(brain);
   t.is(runs, 1);
   t.deepEqual(freed(brain), []);
   t.is(statusLine(brain, 'Blocked:'), 'Blocked: haul held until 14:05 (failed: lost the way)');
   more = true;
-  clock += 5000; await brain.tick(); await settle();
+  clock += 5000; await brain.tick(); await settle(brain);
   t.is(runs, 2);
   t.deepEqual(freed(brain), ['14:01:15 idle 60s on a hold: let go of haul (failed: lost the way)']);
   brain.setEnabled(false);
@@ -927,8 +946,8 @@ test('with two goals held, the first in the order they are tried is let go, and 
   // listed the other way round: the order is the urgency's, as where the next goal is chosen
   const brain = new Brain(rt, { tickMs: 1e9, now: () => clock, goals: [failing('low', 3), failing('high', 7)] });
   brain.setEnabled(true);
-  const ticks = async (n: number) => { for (let i = 0; i < n; i++) { clock += 5000; await brain.tick(); } await settle(); };
-  await brain.tick(); await settle(); // 14:00:00: high fails
+  const ticks = async (n: number) => { for (let i = 0; i < n; i++) { clock += 5000; await brain.tick(); } await settle(brain); };
+  await brain.tick(); await settle(brain); // 14:00:00: high fails
   await ticks(1);                     // 14:00:05: low fails; both held for 5 minutes
   t.deepEqual(ran, ['high', 'low']);
   await ticks(11);
@@ -955,8 +974,8 @@ test('a held goal that would not run anyway is idle for what it says, not for it
   const trip: Goal = { name: 'trip', priority: 5, gate, ...fromGate(gate), timeoutMs: 60_000, retryMs: 600_000, run: async () => { runs++; throw new Error('lost the way'); } };
   const brain = new Brain(rt, { tickMs: 1e9, now: () => clock, goals: [trip] });
   brain.setEnabled(true);
-  const ticks = async (n: number) => { for (let i = 0; i < n; i++) { clock += 5000; await brain.tick(); } await settle(); };
-  await brain.tick(); await settle();
+  const ticks = async (n: number) => { for (let i = 0; i < n; i++) { clock += 5000; await brain.tick(); } await settle(brain); };
+  await brain.tick(); await settle(brain);
   t.is(statusLine(brain, 'Now:'), 'Now: idle (hold): trip held until 14:10 (failed: lost the way).');
   await ticks(6); // half a minute of standing about for the hold
   t.deepEqual(today(brain).by, { hold: 30_000 });
@@ -992,10 +1011,10 @@ test('a save that cannot be made at a run\'s end is noted once and the next goal
   });
   const brain = new Brain(rt, { tickMs: 1e9, now: () => clock, goals: [job('first', 9), job('second', 5)], memoryFile: file });
   brain.setEnabled(true);
-  await brain.tick(); await settle();
+  await brain.tick(); await settle(brain);
   fs.mkdirSync(`${file}.tmp`); // a folder sits where the save's temp file goes: a full disk, as far as the save can tell
-  clock += 3000; finish(); await settle();
-  clock += 3000; finish(); await settle();
+  clock += 3000; finish(); await settle(brain);
+  clock += 3000; finish(); await settle(brain);
   const lines = recent(brain);
   const at = lines.indexOf('14:00:03 done first in 3s: slow done');
   t.regex(lines[at + 1] ?? '', /^14:00:03 idle log: save failed \(noted once\): /);
@@ -1013,13 +1032,13 @@ test('a save that cannot be made at a run\'s end is noted once and the next goal
   other.setEnabled(true);
   await other.tick(); // 14:00:00, nothing to do: the tally's minute to its next save runs from here
   go = true;
-  clock += 5000; await other.tick(); await settle(); // 14:00:05: haul fails, held for 5 minutes
+  clock += 5000; await other.tick(); await settle(other); // 14:00:05: haul fails, held for 5 minutes
   fs.mkdirSync(`${file2}.tmp`);
   for (let i = 0; i < 11; i++) { clock += 5000; await other.tick(); } // to 14:01:00, where that save fails
-  await settle();
+  await settle(other);
   t.regex(recent(other).at(-1) ?? '', /^14:01:00 idle log: time failed \(noted once\): /);
   t.is(runs, 1);
-  clock += 5000; await other.tick(); await settle(); // 14:01:05: 60 s on the hold, the failed tick's 5 among them
+  clock += 5000; await other.tick(); await settle(other); // 14:01:05: 60 s on the hold, the failed tick's 5 among them
   t.is(runs, 2);
   t.deepEqual(freed(other), ['14:01:05 idle 60s on a hold: let go of haul (failed: lost the way)']);
   t.is(today(other).by.hold, 60_000);

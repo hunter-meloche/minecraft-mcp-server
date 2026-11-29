@@ -1160,6 +1160,55 @@ test.serial('S1 review B1: a rescue is never let go by the bot\'s home: a ward a
   t.deepEqual(peekFetch(p.world).wards, []);
 });
 
+test.serial('S1 live trip 3: the armed rescue of a ward already inside the fence goes by the yard\'s clock (the way to S_out, the lock, DOOR) and NIGHT, its bell no longer binding it in there: owed at 9900 and led in to the hall, the yard\'s clock on the trip and the ward\'s record keeping its bell (the lead\'s word, which outlasts the trip); one outside the fence at 9900 is not (its bell\'s 8700), nor one inside after the day\'s end', async (t) => {
+  const p = homestead({ tod: 9_900, at: START });
+  onTrip(t, () => p);
+  shellsRead(p);
+  const IN_YARD = at(-546, 63, 2160);
+  const { v, ward } = strayed(p, { at: IN_YARD, halt: false });
+  // (in the yard since yesterday: its meeting point gone, as one days away has none; the record's bell as the trip left it)
+  v.bell = undefined;
+  fetchOf(p.world).armed = 1;
+  const want = () => { const o = careOwed(p.look(), p.world); return 'row' in o ? `${o.row}: ${o.want}` : `none: ${o.none.text}`; };
+  t.regex(want(), /^6: ward 0000\w+ astray at \(-546, 63, 2160\): the armed rescue \(no bell: the lock's gate shut by 11800, \d+ s in hand\)$/);
+  // the same record 25 out of the west fence: the bell's rules (in the lock by 8700) stand, and 9900 is past them
+  ward.last.at = at(-590, 63, 2160);
+  t.not(rowNow(p), 6, 'outside the fence at 9900: no rescue');
+  ward.last.at = { ...IN_YARD };
+  // by day only, as before: not after 11000 (the walk home) whatever the yard's clock says
+  t.not(rowNow(p, { timeOfDay: 11_100 }), 6, 'not after the day\'s end');
+  const turns = await careTurns(p);
+  t.log(turns.map(x => `${x.row}: ${x.said}`).join('\n'));
+  t.is(turns[0].row, 6);
+  t.regex(turns[0].said, /^the rescue of ward 0000\w+ from .*: hall/);
+  const saves = p.log.map(e => (JSON.parse(e.saved) as { fetch?: FetchMemory }).fetch);
+  t.deepEqual([...new Set(saves.map(f => f?.wards.find(w => w.key === ward.key)?.bell).filter(b => b !== undefined))], [true], 'its bell on the record as the lead left it, every save');
+  t.true(saves.some(f => f?.trip?.kind === 'rescue' && f.trip.yardClock === true), 'the yard\'s clock on the rescue\'s trip');
+  t.true(inArea(HALL_AREA, v.position), `in the hall: ${key(cellAt(v.position))}`);
+  t.deepEqual(peekFetch(p.world).wards, []);
+  t.false(isOpen(p.get(P)) || isOpen(p.get(H)));
+});
+
+test.serial('S1 live trip 3: a rescue owed on the records\' place inside the fence asks the clock again from where the ward is seen: walked out since, at 9900, it waits (no trip, the arm kept, nothing put down), the next look\'s place owing no rescue', async (t) => {
+  const p = homestead({ tod: 9_900, at: START });
+  onTrip(t, () => p);
+  shellsRead(p);
+  const { ward } = strayed(p, { at: at(-600, 63, 2160), halt: false, mind: 'still' });
+  // (the records' place a look ago: in the yard by the west fence)
+  ward.last.at = at(-560, 63, 2160);
+  fetchOf(p.world).armed = 1;
+  t.is(rowNow(p), 6);
+  const n = p.log.length;
+  const r = await careTurn(p);
+  t.regex(r!.said, /^the rescue of ward 0000\w+ waits: from \(-600, 63, 2160\) the clock says .*8700/);
+  const f = peekFetch(p.world);
+  t.is(f.trip, undefined, 'no trip');
+  t.is(f.armed, 1, 'the arm kept');
+  t.true(f.wards[0].bell, 'its bell as it was');
+  t.false(p.log.slice(n).some(e => e.name === 'place'), 'no lure put down');
+  t.not(rowNow(p), 6, 'the look\'s place (outside) owes no rescue at 9900');
+});
+
 test.serial('E40 no hold after a fruitless run: a lift that cannot go back (none carried, none made) is said, never thrown, waits its half minute; after three tries it is said by row 9 and tried again a game day on (R-4)', async (t) => {
   const p = homestead({ tod: 3_000, at: START, items: [] });
   onTrip(t, () => p);

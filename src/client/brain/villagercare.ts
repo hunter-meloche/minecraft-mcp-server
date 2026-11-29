@@ -336,10 +336,16 @@ function rescueWay(world: WorldMemory, w: Ward): { at: Pos; inside: boolean; gat
   const yard = inside ? Math.abs(Math.floor(at.x) - lock.sOut.x) + Math.abs(Math.floor(at.z) - lock.sOut.z) : ways[0].yard;
   return { at, inside, gate: ways[0], spare: ways.slice(1), toGate: inside ? 0 : STRETCH * horiz(at, ways[0].outer), yard };
 }
-/** The clock for leading a ward home from where it is (2.3's window, 4.4's rules: a lead not yet committed asks COMMIT x what is left), or undefined with no lock or no gate. */
+/**
+ * The clock for leading a ward home from where it is (2.3's window, 4.4's rules: a lead not yet committed asks COMMIT x
+ * what is left), or undefined with no lock or no gate. Inside the fence it is the yard's: the way to S_out, the lock and
+ * DOOR, by NIGHT, as LOCK has it for a ward whose bell no longer binds it (rule 1): in there a bell's pull takes it
+ * nowhere, the fence between (S1 live, trip 3: the ward stood in the yard all evening and the rescue declined on the
+ * bell's 8700 till dark). Outside, its bell's rules as they stand on the record.
+ */
 const rescueClock = (world: WorldMemory, w: Ward, tod: number): ClockSays | undefined => {
   const r = rescueWay(world, w);
-  return r && tripClock(tod, needLeft(r.toGate, r.yard), w, {}, { inside: r.inside });
+  return r && tripClock(tod, needLeft(r.toGate, r.yard), r.inside ? { bell: false } : w, {}, { inside: r.inside });
 };
 
 /**
@@ -939,7 +945,9 @@ async function firstAgain(ctx: GoalContext, clk: LureClock, t: Trip): Promise<st
  * two days they were held for it. Its lures first: a STOP's RESTORE stashed the kit (the stash keeps it only while a
  * trip stands), so the four are carried or made, else the rescue waits and the arm is kept. A ward in the yard, or
  * beyond 96 of its village, is led in committed from the start: 4.9 lets one go only within 96 of its village, and a
- * rescue that found no spot, or a player by it, must never let it go by the bot's home. A ward that works at its
+ * rescue that found no spot, or a player by it, must never let it go by the bot's home. One in the yard goes by the
+ * yard's clock while the trip is in there (Trip.yardClock: NIGHT, its bell no pull through the fence), the clock asked
+ * from where it is seen; its record's bell stays the lead's. A ward that works at its
  * tether (the pin of the trip that made it a second ward) is led on from that lure, this trip's now.
  */
 async function rescue(ctx: GoalContext): Promise<string> {
@@ -984,9 +992,19 @@ async function rescue(ctx: GoalContext): Promise<string> {
     return `the rescue: ward ${short(w.key)} at ${fmt(c)} needs steps cut at ${fmt(c)} (a rise on every side): said, nothing dug, HALT`;
   }
   const way = rescueWay(world, { ...w, tether: { ...at } })!;
+  // (the clock asked again from where it is seen: the records' place was inside the fence, and it walked out since)
+  const c0 = rescueClock(world, { ...w, tether: { ...at } }, await todRead(ctx));
+  if (c0?.go !== 'on') {
+    waitRow(ctx, 6);
+    return `the rescue of ward ${short(w.key)} waits: from ${fmt(at)} the clock says ${c0?.text ?? 'nothing'}`;
+  }
   if (typeof f.armed === 'number') f.armed = Math.max(0, f.armed - 1);
   const t = newTrip(ctx, { site: w.from.site, gate: way.gate, spare: way.spare, state: way.inside ? 'yardhop' : 'hop', ward: w.key }, clk.now());
   t.path = { toGate: Math.round(way.toGate), yard: way.yard };
+  // (inside the fence its bell binds it no more: the lead's clock and LOCK's deadline are NIGHT's while the trip is in
+  // the yard, the yard's way to the lock measured, not the bell's 8990; on the trip, not the ward's record, whose `bell`
+  // is the lead's word and outlasts the trip)
+  if (way.inside) t.yardClock = true;
   const village = site ? { x: site.x, z: site.z } : w.from.at;
   if (way.inside || horiz(at, village) > RELEASE_R) t.committed = 'far';
   const tie = w.tether ? f.journal.find((e): e is LureEntry => e.k === 'lure' && same(e.at, w.tether!)) : undefined;

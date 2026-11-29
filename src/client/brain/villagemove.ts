@@ -953,7 +953,7 @@ export function noteVerdict(world: WorldMemory, site: VillageSite, look: Village
   // (under the lure a look whose only finding is what it could not see leaves the free word of a whole look standing,
   // its area and its count for the floor with it, and is noted on it (village.ts freeStands). The run's own site, where
   // it is another of the village's (live on Nov 29 05:09Z one noted from its villagers, 70 from the bell), goes to the
-  // bell with its own word given up, and the fold takes it into that one)
+  // bell with its own word given up, and the fold takes it into that one; never one someone's: freeStands refuses it)
   const free = lure ? freeStands(w.sites, kept, look, v, now) : undefined;
   if (free) {
     if (kept !== free) {

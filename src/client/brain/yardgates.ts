@@ -29,7 +29,7 @@
 import { brainRun } from '../tools.js';
 import { BELOW_HOME, outsideBy, YARD_EDGE, type GoalContext } from './goals.js';
 import type { Pos, WorldMemory } from './memory.js';
-import { inHallOrLock } from './fetch.js';
+import { inHallOrLock, peekFetch } from './fetch.js';
 import { lockOf, ringPlanOf, type Lock } from './villagerwalk.js';
 
 /** A side of home, and its step on the map. */
@@ -125,7 +125,9 @@ async function floorAt(ctx: WalkContext, cell: Pos): Promise<Pos> {
  * cave far below answers, and one a bot on a dirt path (its block is the path's own, under the cell) or in a plant
  * floorAt took for a floor (pink petals, a sapling, a carpet) gets to; to the block itself it "did not arrive".
  * From inside one of the bot's pens it goes out by the pen's gate first, the gate shut behind (outOfPen), whatever
- * comes after. Each gate tried is read shut before the walk goes on (shutGate). `{}`: nothing to do (the bot not
+ * comes after. Each gate tried is read shut before the walk goes on (shutGate). A gate within 16 of a loose ward of
+ * the villager fetch's is not taken while another will do; with every one by a ward the walk waits a minute at most
+ * for one to come free, then goes by the one farthest from it (offWards, wardWait). `{}`: nothing to do (the bot not
  * inside the fence, `to` not outside it, or no gate known); `shut`: no gate let it out (one gone or blocked: the next
  * is tried), or none on those sides; `gate` and `at` once out.
  */
@@ -143,7 +145,7 @@ export async function outByGate(ctx: WalkContext, toward: { x: number; z: number
   const gates = sides ? all.filter(g => sides.includes(g.side)) : all;
   if (!gates.length) return { shut: `no gate in the yard's ${sides!.join(' or ')} fence` };
   const tried: string[] = [];
-  for (const g of gates) {
+  const through = async (g: YardGate): Promise<{ gate: Pos; at: Pos } | undefined> => {
     if (ctx.signal.aborted) throw new Error('aborted');
     ctx.progress(`out of the yard by its ${g.side} gate (${g.gate.x}, ${g.gate.y}, ${g.gate.z})`);
     let arrived = true;
@@ -164,7 +166,12 @@ export async function outByGate(ctx: WalkContext, toward: { x: number; z: number
     const past = (p: { x: number; z: number }) => (Math.floor(p.x) - g.gate.x) * dx + (Math.floor(p.z) - g.gate.z) * dz;
     if (now ? past(now) >= (arrived ? 1 : 2) : arrived) return { gate: g.gate, at: now ?? g.outer };
     tried.push(`the ${g.side} gate (${g.gate.x}, ${g.gate.y}, ${g.gate.z})`);
-  }
+    return undefined;
+  };
+  // (a loose ward within 16 of a gate: the others first; with every one by it, the wait, then the farthest from it)
+  const pick = await offWards(ctx, gates, me);
+  for (const g of pick.free) { const r = await through(g); if (r) return r; }
+  if (pick.held.length) for (const g of await wardWait(ctx, pick, me)) { const r = await through(g); if (r) return r; }
   return { shut: `no way out of the yard by ${tried.join(' or ')}` };
 }
 
@@ -237,8 +244,10 @@ function clearOfYard(yard: NonNullable<WorldMemory['yard']>, a: { x: number; z: 
  * all, while `budgetMs` lasts. Not from deep down (more than BELOW_HOME under home's level): the walk to a gate would
  * be a climb to the surface, and walkHome climbs out first where it may, and leaves it to go-home's own walk where it
  * may not (at night, in water, under lava or someone's build). The gate it walked through is read shut before go-home
- * walks on (shutGate). `{}`: nothing to do (no yard or gate known, home not inside the fence, the bot inside it
- * already, deep down or in another dimension); `shut`: no gate let it in; `gate` and `at` once in.
+ * walks on (shutGate). A gate within 16 of a loose ward is passed over for the next while another will do, and with
+ * every one by a ward the walk waits, as outByGate's (offWards, wardWait), within `budgetMs`. `{}`: nothing to do (no
+ * yard or gate known, home not inside the fence, the bot inside it already, deep down or in another dimension);
+ * `shut`: no gate let it in; `gate` and `at` once in.
  */
 export async function inByGate(ctx: WalkContext, budgetMs: number): Promise<{ gate?: Pos; at?: Pos; shut?: string }> {
   const { world } = ctx;
@@ -260,8 +269,7 @@ export async function inByGate(ctx: WalkContext, budgetMs: number): Promise<{ ga
     return r?.arrived !== false;
   };
   const tried: string[] = [];
-  for (const g of gatesBetween(world, home, from).slice(0, GATE_TRIES)) {
-    if (left() < GATE_MIN_MS) break;
+  const through = async (g: YardGate): Promise<{ gate: Pos; at: Pos } | undefined> => {
     ctx.progress(`into the yard by its ${g.side} gate ${fmt(g.gate)}`);
     tried.push(`the ${g.side} gate ${fmt(g.gate)}`);
     let me: { x: number; z: number } = (await look())?.position ?? from;
@@ -283,16 +291,128 @@ export async function inByGate(ctx: WalkContext, budgetMs: number): Promise<{ ga
     // (in the gateway already, or just outside it: straight through)
     if (horiz(me, mid(g.gate)) > 1.5) {
       const careful = outsideBy(yard, me) <= YARD_EDGE;
-      if (!await walk({ ...await floorAt(ctx, g.outer), range: 1, ...(careful ? { careful: true } : {}) }, Math.min(careful ? 90_000 : 120_000, Math.max(left(), 10_000)))) continue;
+      if (!await walk({ ...await floorAt(ctx, g.outer), range: 1, ...(careful ? { careful: true } : {}) }, Math.min(careful ? 90_000 : 120_000, Math.max(left(), 10_000)))) return undefined;
     }
-    const through = await walk({ ...await floorAt(ctx, g.inner), range: 1, careful: true }, Math.min(90_000, Math.max(left(), 10_000)));
+    const went = await walk({ ...await floorAt(ctx, g.inner), range: 1, careful: true }, Math.min(90_000, Math.max(left(), 10_000)));
     // (the gate read shut behind the bot, or before it where the walk through ended short: shutGate)
     await shutGate(ctx, g.gate);
     stopped();
     const now = (await look())?.position;
-    if (now ? inFence(world, now) : through) return { gate: g.gate, at: now ?? g.inner };
+    return (now ? inFence(world, now) : went) ? { gate: g.gate, at: now ?? g.inner } : undefined;
+  };
+  // (a loose ward within 16 of a gate: the others first, GATE_TRIES in all; with every one by it, the wait within the
+  // walk's own time, then the farthest from it)
+  const pick = await offWards(ctx, gatesBetween(world, home, from), from);
+  for (const g of pick.free.slice(0, GATE_TRIES)) {
+    if (left() < GATE_MIN_MS) break;
+    const r = await through(g);
+    if (r) return r;
+  }
+  if (tried.length < GATE_TRIES && pick.held.length && left() >= GATE_MIN_MS) {
+    for (const g of (await wardWait(ctx, pick, from, left() - GATE_MIN_MS)).slice(0, GATE_TRIES - tried.length)) {
+      if (left() < GATE_MIN_MS) break;
+      const r = await through(g);
+      if (r) return r;
+    }
   }
   return tried.length ? { shut: `no way into the yard by ${tried.join(' or ')}` } : {};
+}
+
+// ------------------------------------------------------------------------------------------------ a loose ward by a gate (idle-plan V, S1 live)
+
+/**
+ * A loose ward (the villager fetch's: astray, or led with nobody leading it now; never one in the lock) this near a
+ * yard gate, across the ground, keeps the bot's ordinary walks through the fence off that gate (offWards).
+ */
+export const WARD_GATE_R = 16;
+/**
+ * With every gate a walk may take by a loose ward, how long it waits for one to come free at most (ms) and how often it
+ * looks again; `sleep`: a test's, on its own clock (else a wait the run's abort ends at once).
+ */
+export const WARD_WAITS: { waitMs: number; pollMs: number; sleep?: (ms: number) => Promise<void> } = { waitMs: 60_000, pollMs: 5_000 };
+/** A look that answered without a ward says it is not where the records have it when that is this near the bot (across the ground). */
+const WARD_SIGHT = 64;
+
+/** A loose ward where it stands (its key for the log). */
+interface WardAt { key: string; at: Pos }
+/** The gates a walk takes as they stand by the loose wards: `free` (none within WARD_GATE_R), `held` (the rest), each in the walk's own order. */
+interface WardPick { free: YardGate[]; held: YardGate[]; wards: WardAt[] }
+
+const nearestWard = (g: YardGate, wards: readonly WardAt[]) => Math.min(...wards.map(w => horiz(w.at, mid(g.gate))));
+const byWard = (g: YardGate, wards: readonly WardAt[]) => nearestWard(g, wards) <= WARD_GATE_R;
+const named = (gs: readonly YardGate[]) => gs.map(g => `the ${g.side} gate ${fmt(g.gate)}`).join(' and ');
+const wardsSaid = (wards: readonly WardAt[]) => wards.map(w => `ward ${w.key.slice(0, 8)} at (${Math.floor(w.at.x)}, ${Math.floor(w.at.y)}, ${Math.floor(w.at.z)})`).join(', ');
+
+/**
+ * The loose wards and where they stand: astray or led, in the overworld (fetch.ts's records), each where a look sees it
+ * by its uuid, else where the records have it (its tether, else where it was last seen), but not where a look that
+ * answered sees no ward within WARD_SIGHT of the bot; one in the hall or the lock is shut in. Nothing on the records,
+ * or no ward loose: [] and no look.
+ */
+async function looseWards(ctx: WalkContext, me: { x: number; z: number }): Promise<WardAt[]> {
+  if (!ctx.world.fetch) return [];
+  const loose = peekFetch(ctx.world).wards.filter(w => (w.where === 'astray' || w.where === 'led') && !w.dim);
+  if (!loose.length) return [];
+  const seen = (await ctx.call<{ entities?: { uuid?: string; position?: Pos }[] }>('world.entities', { maxDistance: 128, type: 'villager' }).catch(() => undefined))?.entities;
+  const out: WardAt[] = [];
+  for (const w of loose) {
+    const e = Array.isArray(seen) ? seen.find(x => !!x?.uuid && (x.uuid === w.uuid || x.uuid === w.key) && !!x.position) : undefined;
+    const kept = w.tether ?? w.last.at;
+    const at = e?.position ?? (Array.isArray(seen) && horiz(kept, me) <= WARD_SIGHT ? undefined : kept);
+    if (at && !inHallOrLock(ctx.world, at)) out.push({ key: w.key, at: { ...at } });
+  }
+  return out;
+}
+
+/**
+ * The yard's gates a walk through the fence may take (`ways`, in its own order) as they stand by the loose wards. Live
+ * on Nov 29 (S1, trip 3) the lead STOPPED a cell off the south gate's spot with the ward on the bank by it; the ward
+ * walked down by itself and came into the yard, most likely by the west gate behind the bot's own walk home. An
+ * ordinary walk (the stash's, the shelter's, idle's, a chore's: outByGate, inByGate) opens no gate within
+ * WARD_GATE_R of a loose ward while another will do; with every one by a ward it waits (wardWait). Said when it
+ * changes the walk.
+ */
+async function offWards(ctx: WalkContext, ways: YardGate[], me: { x: number; z: number }): Promise<WardPick> {
+  const wards = await looseWards(ctx, me);
+  if (!wards.length) return { free: ways, held: [], wards };
+  const free = ways.filter(g => !byWard(g, wards)), held = ways.filter(g => byWard(g, wards));
+  if (held.length) ctx.progress(`${named(held)} within ${WARD_GATE_R} of a loose ward (${wardsSaid(wards)}): ${free.length ? 'by another gate' : 'every gate the walk may take, the walk waits'}`);
+  return { free, held, wards };
+}
+
+/** A wait the run's abort ends at once (a test hands its own). */
+const wardPause = (ctx: Pick<WalkContext, 'signal'>, ms: number): Promise<void> => {
+  if (WARD_WAITS.sleep) return WARD_WAITS.sleep(ms);
+  return new Promise<void>(res => {
+    const done = () => { clearTimeout(t); ctx.signal.removeEventListener('abort', done); res(); };
+    const t = setTimeout(done, ms);
+    ctx.signal.addEventListener('abort', done, { once: true });
+  });
+};
+
+/**
+ * Every gate the walk may take by a loose ward (or none of the others let it through): a look every WARD_WAITS.pollMs,
+ * a minute at most (`budgetMs` the less), for one to come free; those that did, in the walk's order. Still none:
+ * every one, the farthest from the wards first; the passage's shut right behind it, as every passage's (shutGate).
+ */
+async function wardWait(ctx: WalkContext, pick: WardPick, me: { x: number; z: number }, budgetMs = WARD_WAITS.waitMs): Promise<YardGate[]> {
+  const wait = Math.max(0, Math.min(WARD_WAITS.waitMs, budgetMs));
+  let wards = pick.wards;
+  for (let waited = 0; waited < wait;) {
+    const ms = Math.min(WARD_WAITS.pollMs, wait - waited);
+    await wardPause(ctx, ms);
+    waited += ms;
+    if (ctx.signal.aborted) throw new Error('aborted');
+    wards = await looseWards(ctx, me);
+    const free = pick.held.filter(g => !byWard(g, wards));
+    if (free.length) {
+      ctx.progress(`${named(free)} free of the loose ward after ${Math.round(waited / 1000)} s`);
+      return free;
+    }
+  }
+  const far = [...pick.held].sort((a, b) => nearestWard(b, wards) - nearestWard(a, wards));
+  ctx.progress(`after ${Math.round(wait / 1000)} s ${named(pick.held)} still within ${WARD_GATE_R} of a loose ward (${wardsSaid(wards)}): by the ${far[0].side} gate, the farthest from it, shut behind at once`);
+  return far;
 }
 
 // ------------------------------------------------------------------------------------------------ a gate read, clicked, read again

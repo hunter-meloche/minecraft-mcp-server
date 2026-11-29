@@ -101,6 +101,12 @@ export interface Trip {
   dry?: true;
   /** said as `halt` when the trip ends, however it ends (4.3: a second villager pinned beyond 96, the lead's to lead home or back) */
   haltAtEnd?: string;
+  /**
+   * a rescue that found its ward inside the fence (villagercare row 6): while the trip is in the yard the ward's bell
+   * binds it no more (the fence between), the clock's rule 1 by NIGHT and LOCK's NIGHT deadline; the ward's own `bell`
+   * stays as the lead left it (villager-moves), for every trip after this one
+   */
+  yardClock?: true;
 }
 
 /** What every journal entry holds: `trip` 0 = made outside a trip (the shells goal); `tries`: undo attempts that failed. */

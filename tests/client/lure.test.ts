@@ -220,6 +220,12 @@ test('the happy trip: PREP the evening before (the smithing table lifted), out a
   // E35: in LOCK's order the ward is in the lock in under 10 s
   const timing = p.said.find(x => /^villagers: timing:/.test(x)) ?? '';
   t.true(Number(/lock (\d+)/.exec(timing)?.[1] ?? 99) < 10, timing);
+  // (Nov 29, the third trip: the hop into the north gate's spot's reach is asked from every cell its ward may take the
+  // lure in; the top of the yard's fence beside a lure is none, no step of the game's climbing it but from the lure's
+  // top, where its walk ends, so no hop by the fence is refused for it: hop 8 to (-556, 63, 2118) by the fence, then the spot)
+  const refused = p.said.find(x => /a cell its ward may take the lure at \(-?\d+, \d+, \d+\) in too/.test(x));
+  t.is(refused, undefined, refused);
+  t.true(p.said.some(x => x.includes('hop 8: (-578, 63, 2118) -> (-556, 63, 2118)')), 'hop 8 by the fence');
   invariants(t, p);
 });
 
@@ -388,6 +394,31 @@ test('B9 a barrel by the way: declined with the place; B10 the yard way shut by 
   t.is(idOf(r.get(at(-547, 63, 2160))), 'air');
   t.true(r.count('brewing_stand') >= 1 && r.count('composter') >= 1, 'carried until they go back');
   invariants(t, r);
+});
+
+test('S1 live (Nov 29): PREP lifts the bot\'s own job blocks by the way in at any height, a fletching table set in the yard\'s floor at (-557, 62, 2174) and a composter on a post 2 high, from the yard\'s blocks it reads for the trip though the scan gives neither (world.findBlocks for their kinds timing out: sitesNear drops a kind whole, said nowhere); the trip goes home, and they go back with the rest', async (t) => {
+  const p = homestead({ candidates: 1 });
+  const floor = at(-557, 62, 2174), post = at(-560, 65, 2160);
+  p.set(floor, 'fletching_table');
+  p.mine(floor);
+  for (const y of [63, 64]) p.set(at(post.x, y, post.z), 'cobblestone');
+  p.set(post, 'composter[level=0]');
+  p.mine(post);
+  p.on.call['world.findBlocks'] = q => { if (/^(fletching_table|composter)$/.test(String(q.block))) throw new Error('timed out'); return undefined; };
+  await prepared(t, p);
+  delete p.on.call['world.findBlocks'];
+  const lifted = peekFetch(p.world).journal.filter(e => e.k === 'lift').map(e => key(e.at)).sort();
+  t.deepEqual(lifted, [key(floor), key(post), key(SMITHING)].sort());
+  t.is(idOf(p.get(floor)), 'air');
+  t.is(idOf(p.get(post)), 'air');
+  t.regex(p.said.find(x => /prep read:/.test(x)) ?? '', /; lift: .*fletching_table at \(-557, 62, 2174\)/);
+  const r = await trip(p);
+  t.is(r.gain, 1, r.text);
+  t.deepEqual(peekFetch(p.world).journal.filter(e => e.k !== 'drop'), []);
+  t.is(idOf(p.get(floor)), 'fletching_table', 'the floor\'s table back');
+  t.is(idOf(p.get(post)), 'composter', 'the composter back on its post');
+  t.is(idOf(p.get(SMITHING)), 'smithing_table');
+  invariants(t, p);
 });
 
 test('E1 cobblestone at head height in the lane: cleared first (the bot\'s own stray), then prepared; a stone block of no one\'s in the lane: not that gate', async (t) => {
@@ -3155,6 +3186,137 @@ test('The hop into the last hops\' reach (Nov 28 review): on the bank table, fro
   const eastGate = { at: at(-533, 63, 2183), side: 'east' as const, outer: at(-531, 63, 2183) };
   t.is(d.way.length, 189);
   t.regex(approachWhy(g, eastGate, d.way, { home: { ...WEST_AREA }, yard: yardG }, at(-693, 69, 2262)) ?? '', /^the hops from \(-?\d+, \d+, \d+\) do not come to the east gate's spot/);
+});
+
+// ------------------------------------------------------------------------------------------------ the last hops and where the ward stands by its lure (Nov 29, the third trip)
+
+/**
+ * The second dry run's dump (Nov 29 02:05Z, lure.ts dryRun), the ground of the third trip's evening: the same yard and
+ * bank, the corridor 173 cells to the south gate's outer cell, its hop 8 from (-580, 67, 2229) to (-562, 69, 2220) and
+ * its hop 9 down the slope to the gate's spot (-547, 63, 2220). The third trip (07:08Z) left no dump of its own: its
+ * STOP is replayed on this ground, where it says the same. On the bot's own machine only.
+ */
+const DRY2_DUMP = path.join(os.homedir(), '.minecraft-mcp-server', 'fetch-debug', '2026-11-29T02-05-08-134Z-fetch-dry.json');
+/** Where the third trip's ward STOPPED: by hop 8's lure, a cell off its corner and one up from the hop's planned end (-561, 68, 2220); the bot on hop 8's standing cell. */
+const WARD3 = at(-561, 69, 2219), LURE8 = at(-560, 68, 2220), BOT8 = at(-558, 68, 2218);
+/**
+ * The ward's own walks from `from` to a lure at `block` (to the cells it takes it from), the lead rules' way and the
+ * game's own, each held to sameWay: a hop's way asked from where the ward stands, as its walk starts there. 'no way'.
+ */
+function ownWalks(g: Ground, from: Pos, block: Pos): (ReturnType<typeof sameWay> | string)[] {
+  const yardG: YardGround = { ...LIVE_YARD, built: [] }, lured = withBlock(g, block, 'fletching_table'), reach = reachCells(lured, block, 'lead', { yard: yardG });
+  return (['lead', 'game'] as const).map(rules => {
+    const w = pathFor(lured, from, reach, rules, { yard: yardG });
+    return w.ok ? sameWay(lured, w.cells, { yard: yardG }) : 'no way';
+  });
+}
+/**
+ * From where the third trip's ward stood by hop 8's lure, as the run asks it (the bot on hop 8's standing cell, that
+ * lure's cell used; `way`: the corridor, else the outer cell alone): its own walks to the south gate's spot's nearest
+ * cell (-551, 64, 2219) go by the bank's drop of 3 at (-555, 63, 2217) (the game's way and the lead's apart there), and
+ * any spot given has the ward's own walks from its cell the game's. The answer.
+ */
+function fromWard3(t: ExecutionContext, g: Ground, way: readonly Pos[], o: Omit<HopOpts, 'bot' | 'used' | 'now'>): Spot | { why: string } {
+  for (const w of ownWalks(g, WARD3, at(-551, 64, 2219))) t.like(w as object, { ok: false, at: at(-555, 63, 2217), from: at(-555, 66, 2218) }, JSON.stringify(w));
+  const i = way.reduce((b, c, j) => (flat(c, WARD3) < flat(way[b], WARD3) ? j : b), 0);
+  const s = outsideSpot(g, SOUTH_GATE, WARD3, way.slice(i), { ...o, bot: BOT8, used: [{ at: LURE8, t: 0 }], now: 0 }, 22);
+  if (!('why' in s)) {
+    t.log(`${key(s.block)}: ${s.note ?? ''}`);
+    for (const w of ownWalks(g, WARD3, s.block)) t.true(typeof w !== 'string' && w.ok, `the ward's own walk from ${key(WARD3)} to the lure at ${key(s.block)}: ${JSON.stringify(w)}`);
+  }
+  return s;
+}
+/** The STOP the third trip said there (07:12Z). */
+const STALL3 = /^no cell of the south gate's spot passes from \(-561, 69, 2219\): the nearest \(-551, 64, 2219\): the game's way leaves the lead's by \(-555, 66, 2218\): the game goes where the lead rules do not: a drop of 3 at \(-555, 63, 2217\)/;
+
+test('From where the ward stands the last hops are its own walks (Nov 29, the third trip): on the bank table, by hop 8\'s lure (-560, 68, 2220) at (-561, 69, 2219), a cell off its corner and one up from where the hop planned it (live it took the lure there; the bot on (-558, 68, 2218)), every walk of the ward\'s to the south gate\'s spot, the lead rules\' and the game\'s, goes by the bank\'s drop of 3 at (-555, 63, 2217): no spot, the STOP said as live, and none by a cell beside it whose way the ward need not walk first (the cure is the hop before, next tests)', (t) => {
+  const s = fromWard3(t, bankGround(), [SOUTH_GATE.outer], { yard: { ...LIVE_YARD, built: [] } });
+  t.regex('why' in s ? s.why : JSON.stringify(s), STALL3);
+});
+
+(fs.existsSync(DRY2_DUMP) ? test : test.skip)('From where the ward stands the last hops are its own walks (Nov 29, the third trip), on its evening\'s ground (the second dry run\'s dump): from (-561, 69, 2219) by hop 8\'s lure, the lead\'s way to the south gate\'s spot and the game\'s both leave the lead rules at the drop of 3 at (-555, 63, 2217); no spot is given, not (-547, 63, 2220) by (-561, 68, 2220) beside it (the game\'s walk from where the ward stands runs along z 2219 to the drop), and the trip\'s own STOP is said', (t) => {
+  const d = JSON.parse(fs.readFileSync(DRY2_DUMP, 'utf8')) as { way: Pos[]; ground: Parameters<typeof Ground.fromDump>[0] };
+  const s = fromWard3(t, Ground.fromDump(d.ground), d.way, { home: { ...WEST_AREA }, yard: { ...LIVE_YARD, built: [] } });
+  t.regex('why' in s ? s.why : JSON.stringify(s), STALL3);
+});
+
+/**
+ * The cells a ward may stand in when it takes a hop's lure: the game gives it the job within 2.0 of the block's middle
+ * (AssignProfessionFromJobSite), so every stand of the game's rules, the lure standing there, whose middle on its floor
+ * is within 2 of the block's middle and which its walk comes to (the hop's way and its end, and the game's steps from
+ * them but the lure's top): the reach cells and the cells off the lure's corners alike, not a fence's top beside it.
+ */
+function flipCells(g: Ground, s: Spot): Pos[] {
+  const o = { yard: { ...LIVE_YARD, built: [] } }, lured = withBlock(g, s.block, 'fletching_table'), out = new Map<string, Pos>(), queue: Pos[] = [];
+  const add = (c: Pos) => {
+    const t = stand(lured, c.x, c.y, c.z, 'game', o);
+    if (!isStand(t) || Math.hypot(t.x - s.block.x, t.f - s.block.y - 0.5, t.z - s.block.z) >= 2 || out.has(key(t))) return;
+    out.set(key(t), at(t.x, t.y, t.z));
+    if (key(t) !== key(at(s.block.x, s.block.y + 1, s.block.z))) queue.push(at(t.x, t.y, t.z));
+  };
+  for (const p of [...s.path, s.reach]) add(p);
+  for (let i = 0; i < queue.length; i++) {
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+      const t = step(lured, queue[i], dx, dz, 'game', o);
+      if (isStand(t)) add(at(t.x, t.y, t.z));
+    }
+  }
+  return [...out.values()];
+}
+
+/**
+ * The hop into the gate's spot's reach from `from` (the bot on `bot`, else 3 behind on `way`), as the run plans it, and
+ * from each cell its ward may take that lure in (flipCells, the planned end among them) the next ask (the bot on the
+ * hop's standing cell, its lure used): the last hops find the spot from that cell, no "no cell of the south gate's
+ * spot passes". The hop.
+ */
+function everyFlip(t: ExecutionContext, g: Ground, way: readonly Pos[], from: Pos, o: Omit<HopOpts, 'bot' | 'used' | 'now'>, bot?: Pos): Spot | undefined {
+  const nearest = (p: Pos) => way.reduce((b, c, j) => (flat(c, p) < flat(way[b], p) ? j : b), 0), i = nearest(from);
+  t.true(!!bot || i >= 3, `the corridor by ${key(from)}`);
+  const s = outsideSpot(g, SOUTH_GATE, from, way.slice(i), { ...o, bot: bot ?? way[i - 3], used: [], now: 0 }, 22);
+  if ('why' in s) { t.fail(`no hop from ${key(from)}: ${s.why}`); return undefined; }
+  t.log(`${key(from)} -> ${key(s.block)}${s.note ? `: ${s.note}` : ''}`);
+  const cells = flipCells(g, s);
+  t.true(cells.length >= 2, cells.map(key).join(' '));
+  t.true(cells.some(c => key(c) === key(s.reach)), `its planned end ${key(s.reach)} among them`);
+  for (const c of cells) {
+    const r = outsideSpot(g, SOUTH_GATE, c, way.slice(nearest(c)), { ...o, bot: s.botStand, used: [{ at: s.block, t: 0 }], now: 0 }, 22);
+    const no = 'why' in r ? r.why : r.note ?? '';
+    t.notRegex(no, /^no cell of the south gate's spot passes from/, `from ${key(c)}, a cell the ward may take the lure at ${key(s.block)} in`);
+  }
+  return s;
+}
+
+test('The hop into the last hops\' reach holds from every cell its ward may take the lure in (Nov 29): on the bank table, the corridor from (-598, 67, 2228), from (-581, 67, 2220) the hop to (-561, 69, 2218) (its planned end (-562, 69, 2218) has the last hops) is not the one: its reach cell (-561, 69, 2219) on the bank\'s top has none; the hop the run takes ends where the last hops find the spot from each of them', (t) => {
+  const g = bankGround(), yardG: YardGround = { ...LIVE_YARD, built: [] };
+  const c = corridor(g, at(-598, 67, 2228), SOUTH_GATE.outer, { yard: yardG, retrace: true });
+  if (!c.ok) { t.fail(`no corridor on the bank: ${c.text}`); return; }
+  const s = everyFlip(t, g, c.cells, at(-581, 67, 2220), { yard: yardG });
+  t.not(s && key(s.block), '-561,69,2218');
+});
+
+test('The hop into the last hops\' reach holds from every cell its ward may take the lure in, not its reach cells alone (Nov 29, the third trip): on the bank table, the corridor from (-598, 67, 2228), from (-582, 67, 2221) the hop to (-560, 69, 2218), every reach cell of whose lure has the last hops, is not the one: the game gives the ward the job at (-561, 69, 2219) too, a cell off the lure\'s corner (as live by hop 8\'s), from where none is; the hop the run takes ends where they are from each cell', (t) => {
+  const g = bankGround(), yardG: YardGround = { ...LIVE_YARD, built: [] };
+  const c = corridor(g, at(-598, 67, 2228), SOUTH_GATE.outer, { yard: yardG, retrace: true });
+  if (!c.ok) { t.fail(`no corridor on the bank: ${c.text}`); return; }
+  const s = everyFlip(t, g, c.cells, at(-582, 67, 2221), { yard: yardG });
+  t.not(s && key(s.block), '-560,69,2218');
+  t.regex(s?.note ?? '', /\(not \(-560, 69, 2218\): from \(-561, 69, 2219\), a cell its ward may take the lure at \(-560, 69, 2218\) in too: no cell of the south gate's spot passes from \(-561, 69, 2219\)/);
+});
+
+(fs.existsSync(DRY2_DUMP) ? test : test.skip)('The hop into the last hops\' reach holds from every cell its ward may take the lure in (Nov 29, the third trip), on its evening\'s ground (the second dry run\'s dump): the trip\'s own hop 8 from (-581, 67, 2228) (the bot on (-583, 67, 2229)) to (-560, 68, 2220), every reach cell of whose lure has the last hops, is not the one: the ward took it from (-561, 69, 2219), from where none is (the trip STOPPED there); the run ends the hop where they are from each cell, and SURVEY\'s approach still plans through', (t) => {
+  const d = JSON.parse(fs.readFileSync(DRY2_DUMP, 'utf8')) as { way: Pos[]; ground: Parameters<typeof Ground.fromDump>[0] };
+  const g = Ground.fromDump(d.ground), o = { home: { ...WEST_AREA }, yard: { ...LIVE_YARD, built: [] } };
+  const s = everyFlip(t, g, d.way, at(-581, 67, 2228), o, at(-583, 67, 2229));
+  t.not(s && key(s.block), key(LURE8));
+  t.regex(s?.note ?? '', /\(not \(-560, 68, 2220\): from \(-561, 69, 2219\), a cell its ward may take the lure at \(-560, 68, 2220\) in too: no cell of the south gate's spot passes from \(-561, 69, 2219\)/);
+  t.is(approachWhy(g, SOUTH_GATE, d.way, o, at(-693, 69, 2262)), undefined);
+});
+
+(fs.existsSync(DRY2_DUMP) ? test : test.skip)('The hop into the last hops\' reach holds from every cell its ward may take the lure in (Nov 29), on the second dry run\'s own ground (its dump): its hop 8 from (-580, 67, 2229) went to (-562, 69, 2220), whose planned end (-563, 69, 2220) has the last hops and whose reach cell (-562, 69, 2219) has none; the run now ends the hop where each cell has them', (t) => {
+  const d = JSON.parse(fs.readFileSync(DRY2_DUMP, 'utf8')) as { way: Pos[]; ground: Parameters<typeof Ground.fromDump>[0] };
+  const s = everyFlip(t, Ground.fromDump(d.ground), d.way, at(-580, 67, 2229), { home: { ...WEST_AREA }, yard: { ...LIVE_YARD, built: [] } });
+  t.not(s && key(s.block), '-562,69,2220');
 });
 
 test('SURVEY plans the approach to the gate\'s spot as the run plans its hops (Nov 28 review): with a path all round the south gate\'s spot outside (27 round its middle, a lure goes on none of it) but the spot\'s own lawn, PREP takes the south gate (its spot passes from the outer cell) and the trip walks out, but no hop comes within HOP_MAX + 1 of the spot: the trip ends at the village before any lure, the site\'s word "no way", the ground dumped', async (t) => {

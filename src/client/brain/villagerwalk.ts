@@ -1706,6 +1706,16 @@ export function botStand(g: Blocks, at: Pos, path: readonly Pos[], from: Pos, o:
   return botIn(lead, v, at, path, botWalk(lead, from));
 }
 
+/**
+ * botStand's questions of the ward's way to a lure at `at` (`path`) for a cell `c` the bot stands in: not on the way,
+ * and beyond the lure from where the ward comes (the way's first cell). The rest of them (a stand 2 or 3 off, not where
+ * it works the lure from, in the bot's walk, the place's reach, a face seen) ask nothing of where the ward comes from.
+ */
+export function botOffWay(at: Pos, path: readonly Pos[], c: Pos): boolean {
+  const ward = path[0] ?? at, dx = at.x - ward.x, dz = at.z - ward.z;
+  return !path.some(p => same(p, c)) && (!(dx || dz) || (c.x - at.x) * dx + (c.z - at.z) * dz > 0);
+}
+
 /** The bot's own walk from where it is, as far as BOT_WALK (or `max`): the stands it reaches, by the lead rules (nothing kept off: it is the bot). */
 function botWalk(lead: Walker, from: Pos, max = BOT_WALK): Set<string> {
   const s = resolve(lead, from, new Walker(lead.v, 'game', lead.o));
@@ -1716,7 +1726,6 @@ function botWalk(lead: Walker, from: Pos, max = BOT_WALK): Set<string> {
 function botIn(lead: Walker, lure: View, at: Pos, path: readonly Pos[], walk: Set<string>): Pos | undefined {
   const ward = path[0] ?? at;
   const dir = { x: at.x - ward.x, z: at.z - ward.z };
-  const onPath = new Set(path.map(key));
   const reach = new Set([[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0]].map(([dx, dy, dz]) => key({ x: at.x + dx, y: at.y + dy, z: at.z + dz })));
   const floor = { x: at.x + 0.5, y: at.y, z: at.z + 0.5 };
   const cells: { s: Stand; ring: number; ahead: number }[] = [];
@@ -1733,7 +1742,7 @@ function botIn(lead: Walker, lure: View, at: Pos, path: readonly Pos[], walk: Se
   cells.sort((a, b) => a.ring - b.ring || b.ahead - a.ahead || Math.abs(a.s.y - at.y) - Math.abs(b.s.y - at.y));
   for (const { s } of cells) {
     const c = posOf(s), k = key(c);
-    if (onPath.has(k) || reach.has(k) || !walk.has(k)) continue;
+    if (!botOffWay(at, path, c) || reach.has(k) || !walk.has(k)) continue;
     if (Math.hypot(floor.x - (c.x + 0.5), floor.y - (s.f + EYE), floor.z - (c.z + 0.5)) > PLACE_REACH) continue;
     if (!seesFace(lure, c, at)) continue;
     return c;
