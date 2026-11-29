@@ -130,6 +130,8 @@ export interface WorldMemory {
   tidyTries?: Record<string, number>;
   /** dump spots ("x,z") the stash's walk did not get to (-> when): passed over for a day (chores.ts DUMP_MISS_MS) */
   dumpMissed?: Record<string, number>;
+  /** when the stash last threw something the farm's Baritone walks to at the dump spot (chores.ts FARM_PICKUP) */
+  cropDumpAt?: number;
   /** the long game: milestones done, the one in hand, its journal */
   progress?: import('./progress.js').ProgressMemory;
   /** places the projects made: storage, plots, pens, tree farm, mine entrance ... (kind -> boxes or points) */

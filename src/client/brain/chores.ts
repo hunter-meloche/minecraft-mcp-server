@@ -539,6 +539,7 @@ export function stashWork(s: Snapshot, world: WorldMemory, keep: StashOptions = 
  */
 export async function putAway(ctx: GoalContext, s: Snapshot, keep: StashOptions): Promise<{ stored: number; dropped: number; note?: string }> {
   const world = ctx.world;
+  const began = Date.now();
   // the casting's lava and water buckets stay carried (stashKeep): never in hand on the walk to the chests, through
   // the storage house's door (a water bucket held so poured itself in front of it, Nov 14)
   if (s.items.some(i => i.slot < 36 && isHazard(i.name))) await holdHarmless(ctx);
@@ -625,6 +626,8 @@ export async function putAway(ctx: GoalContext, s: Snapshot, keep: StashOptions)
         const r = await ctx.act('drop-item', { item: e.name, count: e.count, ...(toward ?? {}) });
         const m = /^Dropped (\d+)/.exec(r.text);
         if (m) dropped += Number(m[1]);
+        // (the farm round waits until it has despawned: FARM_PICKUP; the clock as the throw is made, not the run's start)
+        if (m && Number(m[1]) > 0 && FARM_PICKUP.has(e.name)) world.cropDumpAt = s.now + (Date.now() - began);
       }
     } else {
       note = 'no dump spot outside the fence it could get to';
@@ -1507,6 +1510,19 @@ const BAND = { from: 2, to: 12 };
  */
 export const DUMP_MISS_MS = 24 * 60 * MINUTE;
 
+/**
+ * What Baritone's farm walks to wherever it lies on the ground (its FarmProcess goes to every one of these the client
+ * sees, with no range: the farm round's range is for the crops only), and how long after the stash threw some at the
+ * dump spot the farm round waits: an item lies 5 minutes (6000 ticks), and a little over. The stash throws the farm's
+ * own produce there once its caps are reached (pockets.ts GLUT), and the farm round that came next walked out of the
+ * yard to the dump spot for the seeds and picked up everything thrown with them: "Farmed for 14.65s: wheat_seeds x13,
+ * ... cobbled_deepslate x230, tuff x13" a minute after "dropped 258", and back to the stash with it (Nov 27 to 29,
+ * one farm round in four after a stash, 13 times, 60 to 440 blocks of junk each).
+ */
+export const FARM_PICKUP = new Set(['wheat_seeds', 'wheat', 'beetroot_seeds', 'beetroot', 'melon_seeds', 'melon_slice', 'melon',
+  'pumpkin_seeds', 'pumpkin', 'potato', 'carrot', 'nether_wart', 'cocoa_beans', 'sugar_cane', 'bamboo']);
+export const CROP_DUMP_WAIT_MS = 5 * MINUTE + 30_000;
+
 /** Where to throw junk: 8 out from the middle of the yard's least walked side (heat summed within 6 of each spot). */
 export function dumpSpot(yard: { x1: number; z1: number; x2: number; z2: number; y: number }, heat?: HeatMap): { x: number; y: number; z: number } {
   return dumpSpots(yard, heat)[0];
@@ -1727,6 +1743,11 @@ const farmGate = (s: Snapshot, world: WorldMemory): Gate => {
   if (full) return { cause: 'stocked', text: `the larder is full (${full})` };
   const last = world.lastDone?.farm ?? 0;
   if (!(s.now - last > 20 * MINUTE)) return no.notDue('farm', s.now, last, 20 * MINUTE);
+  // seeds or crops the stash threw at the dump spot lie there 5 minutes: Baritone's farm would walk out for them
+  const dumped = world.cropDumpAt;
+  if (dumped !== undefined && s.now - dumped >= 0 && s.now - dumped < CROP_DUMP_WAIT_MS) {
+    return { cause: 'unneeded', text: `crops thrown at the dump spot ${Math.max(1, Math.round((s.now - dumped) / 60_000))} min ago (the farm waits until they are gone)`, until: dumped + CROP_DUMP_WAIT_MS };
+  }
   // in the yard beyond NEAR_HOME (by the bed, 16 out) the farm waits for the bot to come by, and says so below a hold:
   // "away" there led the idle line ahead of a hold, and an ordinary hold was no longer let go after its minute
   // (brain.ts releaseHold), as it was before the farm had a gate. Out of the yard or off home's level, away.

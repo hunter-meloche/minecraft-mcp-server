@@ -2,7 +2,7 @@ import test from 'ava';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { atCaps, farm, larderFull, mineDrops, putAway, stash, stashKeep, stashList } from '../../src/client/brain/chores.js';
+import { CROP_DUMP_WAIT_MS, FARM_PICKUP, atCaps, farm, larderFull, mineDrops, putAway, stash, stashKeep, stashList } from '../../src/client/brain/chores.js';
 import { caneRound } from '../../src/client/brain/cane.js';
 import { DUG, FOOD_CARRY, GLUT, pockets } from '../../src/client/brain/pockets.js';
 import { Brain } from '../../src/client/brain/brain.js';
@@ -236,6 +236,33 @@ test('the farm round waits while every crop its plot grows is stored over its ca
   t.like(farm.declines!(snap(kit(), { sleeping: true }), farmWorld(STORED)), { cause: 'late', text: 'asleep' });
   t.like(farm.declines!(s, world()), { cause: 'unneeded', text: 'no farmland' });
   t.is(atCaps(s, farmWorld(OVER), []), null);
+});
+
+test('the farm round waits 5 minutes after the stash threw seeds or crops at the dump spot: Baritone\'s farm walked out for them and brought the junk thrown with them back (Nov 27 to 29)', async (t) => {
+  // the carrots over their cap go to the dump, as above: the throw is noted with the clock as it is made
+  const items = [...kit(), { slot: 9, name: 'carrot', count: 64 }, { slot: 10, name: 'carrot', count: 64 }, { slot: 11, name: 'carrot', count: 4 }];
+  const w = farmWorld(STORED);
+  const s = snap(items);
+  const g = game(items, STORED);
+  const r = await putAway(g.ctx(s, w), s, stashKeep(w));
+  t.is(r.dropped, 68);
+  t.true(w.cropDumpAt !== undefined && w.cropDumpAt >= s.now && w.cropDumpAt - s.now < 5000);
+  const at = w.cropDumpAt!;
+  // a farm round due a minute later waits until the carrots have despawned, then goes as ever
+  const later = (ms: number) => snap(kit(), { now: at + ms });
+  t.is(farm.wants(later(60_000), w), null);
+  t.like(farm.declines!(later(60_000), w), { cause: 'unneeded', text: 'crops thrown at the dump spot 1 min ago (the farm waits until they are gone)', until: at + CROP_DUMP_WAIT_MS });
+  t.is(farm.wants(later(CROP_DUMP_WAIT_MS - 1000), w), null);
+  t.is(farm.wants(later(CROP_DUMP_WAIT_MS), w), 'daily round: the farm');
+  // only what the farm walks to counts: a stash that threw gravel alone notes nothing
+  const gravel = [...kit(), { slot: 9, name: 'gravel', count: 64 }, { slot: 10, name: 'gravel', count: 64 }];
+  const w2 = farmWorld({ ...STORED, gravel: 400 });
+  const g2 = game(gravel, { ...STORED, gravel: 400 });
+  const s2 = snap(gravel);
+  t.true((await putAway(g2.ctx(s2, w2), s2, stashKeep(w2))).dropped > 0);
+  t.is(w2.cropDumpAt, undefined);
+  t.is(farm.wants(snap(kit(), { now: s2.now + 60_000 }), w2), 'daily round: the farm');
+  t.true(FARM_PICKUP.has('wheat_seeds') && !FARM_PICKUP.has('cobbled_deepslate'));
 });
 
 test('the farm due in the yard beyond 10 of home (by the bed) is not "away": a goal on an ordinary hold leads the idle line, as before the farm had a gate', t => {
