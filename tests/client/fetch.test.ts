@@ -2,7 +2,7 @@ import test, { type ExecutionContext } from 'ava';
 import type { Pos, WorldMemory } from '../../src/client/brain/memory.js';
 import {
   ASTRAY_HOLD, ASTRAY_NEAR, BEAT_LIVE, FRESH_FREE, GAME_DAY, HOLD_MS, IN_BY, SESSION, beat, clock, cutTrip, dropEntry, endTrip, fetchLine, fetchOf, fetchSafe, floorOk, heldByFetch,
-  inHallOrLock, journal, journalItems, liftedFor, need, needLeft, needMs, needParts, needTerms, newTrip, noteWhy, openByDesign, peekFetch, placeGuard, reconcile,
+  inHallOrLock, journal, journalItems, liftedFor, measuredBy, need, needLeft, needMs, needParts, needTerms, newTrip, noteWhy, openByDesign, peekFetch, placeGuard, reconcile,
   restoreAll, restoreOrder, settle, startLate, startNeed, tripLive, tripTo, undo, wardOut, wardSeen, yardHeld, type Change, type FetchMemory, type Looked, type NeedParts, type Trip,
   type TripState, type Ward
 } from '../../src/client/brain/fetch.js';
@@ -315,12 +315,39 @@ test('need on the live numbers: the west village (out ~180, the way home ~210, t
   t.is(Math.round(guess.out), 171);
   t.is(Math.round(guess.toGate), Math.round(1.25 * Math.hypot(144, 46)));
   t.is(guess.outS, undefined);
-  const measured = needParts({ ...site, fetch: { at: T0, ok: true, kind: 'late', why: 'dry run', n: 1, pathLen: 207, outS: 52 } }, home, outer, 31);
+  // (a dry run's measure, counted for the gate it went by: its outer cell kept with it, `pathGate`)
+  const word = { at: T0, ok: true, kind: 'late' as const, why: 'dry run', n: 1, pathLen: 207, outS: 52 };
+  const measured = needParts({ ...site, fetch: { ...word, pathGate: { x: -549, y: 63, z: 2216 } } as never }, home, outer, 31);
   t.deepEqual([measured.toGate, measured.outS, measured.yard], [207, 52, 31]);
   // (a hand-written record that is no number is not known)
-  t.is(needParts({ ...site, fetch: { pathLen: 'far', outS: -3 } as never }, home, outer, 31).toGate, guess.toGate);
+  t.is(needParts({ ...site, fetch: { pathLen: 'far', outS: -3, pathGate: { x: -549, y: 63, z: 2216 } } as never }, home, outer, 31).toGate, guess.toGate);
   // what is still to go from a hop: hops to the gate and the gate, hops across the yard, the lock
   t.deepEqual([needLeft(210, 30), needLeft(23, 30), needLeft(0, 30), needLeft(0, 0)], [10 * 15 + 15 + 30 + 20, 30 + 15 + 30 + 20, 30 + 20, 20]);
+});
+
+test('A dry run\'s measure holds only for the gate it was measured by (Nov 28): by another gate, or with no gate kept with it, the way home and the walk out are the estimate; the first dry trip\'s record (the east gate\'s 189 cells and 67 s, no gate) made the next dawn reckon 421 s for the south gate\'s trip, whose estimate is 401', (t) => {
+  const site = { x: -693, z: 2262 }, home = { x: -537, z: 2193 }, south = { x: -549, y: 63, z: 2217 }, east = { x: -531, y: 63, z: 2183 };
+  const word = { at: T0, ok: true, kind: 'late' as const, why: 'measured by a dry run', n: 1, pathLen: 189, outS: 67 };
+  const guess = needParts(site, home, south, 73);
+  // the live record as it stood on Nov 28 (no gate with it) and one kept with the east gate's outer cell: the estimate
+  for (const f of [word, { ...word, pathGate: { ...east } }]) {
+    const parts = needParts({ ...site, fetch: f as never }, home, south, 73);
+    t.deepEqual(parts, guess, JSON.stringify(f));
+    t.is(startNeed(parts), startNeed(guess));
+  }
+  t.not(startNeed({ ...guess, toGate: 189, outS: 67 }), startNeed(guess), 'the east gate\'s measure is not the estimate');
+  // the south gate's own measure is counted for the south gate (not for the east)
+  const own = { ...word, pathLen: 139, pathGate: { ...south } };
+  t.deepEqual(needParts({ ...site, fetch: own as never }, home, south, 73), { ...guess, toGate: 139, outS: 67 });
+  t.deepEqual(needParts({ ...site, fetch: own as never }, home, east, 45), needParts(site, home, east, 45));
+  t.true(startNeed(needParts({ ...site, fetch: own as never }, home, south, 73)) < startNeed(guess));
+  // measuredBy: the outer cell's column; a cell that is no cell, or none, is no gate
+  t.true(measuredBy({ pathGate: { ...south } }, { x: -549, z: 2217 }));
+  t.true(measuredBy({ pathGate: { x: -548.6, y: 63, z: 2217.2 } }, south));
+  t.false(measuredBy({ pathGate: { ...east } }, south));
+  t.false(measuredBy({}, south));
+  t.false(measuredBy({ pathGate: { x: 'far', z: 2217 } }, south));
+  t.false(measuredBy(undefined, south));
 });
 
 test('the start rule at every 500 ticks of the morning: 346 s fit from the bot\'s dawn to 1780 and not after, and the decline says the seconds', (t) => {

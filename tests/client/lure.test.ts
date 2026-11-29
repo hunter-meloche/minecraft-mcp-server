@@ -2,9 +2,9 @@ import test, { type ExecutionContext } from 'ava';
 import type { Pos, WorldMemory } from '../../src/client/brain/memory.js';
 import type { VillageSite } from '../../src/client/brain/village.js';
 import { endTrip, fetchOf, needParts, peekFetch, restoreOrder, startNeed, wardOut, type Change, type FetchMemory, type Trip, type Ward, type YardGateWay } from '../../src/client/brain/fetch.js';
-import { fetchRun, gateWays, laneWhy, leadOn, prep, prepSite } from '../../src/client/brain/lure.js';
+import { approachWhy, fetchRun, gateWays, laneWhy, leadOn, outsideSpot, prep, prepSite, type Spot } from '../../src/client/brain/lure.js';
 import { Ground } from '../../src/client/brain/boatroute.js';
-import { corridor, isStand, lockOf, stand, step, yardWay, type YardGround } from '../../src/client/brain/villagerwalk.js';
+import { corridor, isStand, lockOf, pathFor, reachCells, sameWay, stand, step, trapNear, withBlock, yardWay, type HopOpts, type YardGround } from '../../src/client/brain/villagerwalk.js';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -488,7 +488,8 @@ test('A5 no unemployed adult: marked, said, nothing placed (2 employed, a nitwit
 
 test('B3 too late at the village: nothing placed (the start fit by a dry run\'s short walk, the village\'s own reckoning does not); B14 dry: no place and no dig in the log, the walk out\'s seconds and the corridor kept', async (t) => {
   const p = homestead();
-  p.world.villages!.sites[0].fetch = { at: p.now() - 90 * 3_600_000, ok: true, kind: 'late', why: 'measured', n: 0, outS: 5 };
+  // (a dry run's measure by the north gate, the trip's: kept with its outer cell, as a dry run writes it)
+  p.world.villages!.sites[0].fetch = { at: p.now() - 90 * 3_600_000, ok: true, kind: 'late', why: 'measured', n: 0, outS: 5, pathGate: at(-549, 63, 2117) } as VillageSite['fetch'];
   // (at 2200 the start fits on the measured 5 s walk out, with the first hop's 1.3 x: fetch.ts startNeed)
   await prepared(t, p, 2_200);
   const from = p.log.length;
@@ -2371,26 +2372,30 @@ const LIVE_ZONES = {
   'ring:gate': [at(-563, 63, 2149)]
 };
 
-(fs.existsSync(DRY_DUMP) ? test : test.skip)('Gate by the whole lead (Nov 28): on the live yard and the first dry trip\'s ground (~/.minecraft-mcp-server/fetch-debug, its dump) the west village (-693, 69, 2262) gets the south gate (-549, 63, 2215), its lead 2 x ~189 outside + its yard way against the east gate\'s 2 x ~225 + a yard way 28 shorter (by the yard\'s way alone it was the east, the corridor 189 cells round the yard\'s south-east corner, hop 6 there finding no spot); a village east of home still gets the east gate; and the corridors planned on that ground make the same choice', async (t) => {
+(fs.existsSync(DRY_DUMP) ? test : test.skip)('Gate by the whole lead (Nov 28): on the live yard and the first dry trip\'s ground (~/.minecraft-mcp-server/fetch-debug, its dump) the west village (-693, 69, 2262) gets the south gate (-549, 63, 2215), its lead 2 x ~189 outside + its yard way against the east gate\'s 2 x ~225 + a yard way 28 shorter (by the yard\'s way alone it was the east, the corridor 189 cells round the yard\'s south-east corner, hop 6 there finding no spot); the corridors planned on that ground make the same choice. And on that ground the east gate is no gate for a trip: its spot outside is by a trap (the cobble against the fence at (-532, 64, 2182) takes the game over it into the yard at (-534, 63, 2184)), refused at PREP and said, so a village east of home goes by the south gate there', async (t) => {
   const d = JSON.parse(fs.readFileSync(DRY_DUMP, 'utf8')) as { way: Pos[]; ground: Parameters<typeof Ground.fromDump>[0] };
   const world = { yard: { ...LIVE_YARD }, zones: structuredClone(LIVE_ZONES), fetch: { v: 1, journal: [], wards: [], nextId: 1, shells: { at: 0, lock: [], ring: [] } } } as unknown as WorldMemory;
   const ctx = { world, progress: () => undefined, signal: new AbortController().signal } as unknown as Parameters<typeof gateWays>[0];
   const lock = lockOf(world);
   if (!lock) { t.fail('no lock on the live zones'); return; }
+  let said = '';
   const choose = async (site: { x: number; z: number }) => {
     const r = await gateWays(ctx, Ground.fromDump(d.ground), lock, site, 'dry');
     if ('why' in r) throw new Error(r.why);
     t.log(`(${site.x}, ${site.z}): ${r.words}`);
+    said = r.words;
     return r.ways;
   };
-  // (the north and west lanes refuse for the land's rises 3 out, as the Nov 28 lane test has it: two gates to choose from)
+  // (the north and west lanes refuse for the land's rises 3 out, as the Nov 28 lane test has it; the east gate for its
+  // spot: one gate to choose from)
   const west = await choose({ x: -693, z: 2262 });
-  t.deepEqual(west.map(w => w.side), ['south', 'east']);
+  t.deepEqual(west.map(w => w.side), ['south']);
   t.deepEqual(west[0].at, at(-549, 63, 2215));
-  t.true(west[0].yard > west[1].yard, 'the south gate\'s yard way the longer: the way outside chose it');
+  t.regex(said, /^south \d+ \(about 189 outside, the yard's way 73\); not the east gate's spot outside has no cell a ward led to its outer cell \(-531, 63, 2183\) takes a lure at: the nearest \(-530, 64, 2184\): a trap within 10 at \(-534, 63, 2184\)$/);
   const east = await choose({ x: -420, z: 2160 });
-  t.deepEqual(east.map(w => w.side), ['east', 'south']);
-  t.deepEqual(east[0].at, at(-533, 63, 2183));
+  t.deepEqual(east.map(w => w.side), ['south'], 'the east gate refused for its spot');
+  // the east gate as a trip would have had it, for the lead's sums below (its yard way the shorter)
+  const eastWay: YardGateWay = { at: at(-533, 63, 2183), side: 'east', inner: at(-535, 63, 2183), outer: at(-531, 63, 2183), yard: 0 };
   // each yard way asked with the ring and its gate, the ring read ready (fetch.shells.ring empty): villagerwalk.ts
   // yardWay's whole ring; read with faults, the ring's box alone
   const yardG: YardGround = { ...LIVE_YARD, built: [] };
@@ -2399,6 +2404,10 @@ const LIVE_ZONES = {
     return y.ok ? y.len : y.text;
   };
   for (const w of west) t.is<number | string, number | string>(w.yard, by(w, at(-563, 63, 2149)), `the ${w.side} gate's yard way`);
+  const eastYard = by(eastWay, at(-563, 63, 2149));
+  if (typeof eastYard !== 'number') { t.fail(`no yard way from the east gate: ${eastYard}`); return; }
+  eastWay.yard = eastYard;
+  t.true(west[0].yard > eastWay.yard, 'the south gate\'s yard way the longer: the way outside chose it');
   (world.fetch as FetchMemory).shells = { at: 0, lock: [], ring: ['the ring\'s gate is open at (-563, 63, 2149)'] };
   for (const w of await choose({ x: -693, z: 2262 })) t.is<number | string, number | string>(w.yard, by(w), `the ${w.side} gate's yard way, the ring not ready`);
   // the estimate against the corridors as planned once the band is read, from where the dry trip's began (-687, 72, 2236):
@@ -2409,10 +2418,198 @@ const LIVE_ZONES = {
     if (!c.ok) throw new Error(`no corridor to the ${w.side} gate: ${c.text}`);
     return c.cells.length;
   };
-  const [south, eastGate] = west;
+  const [south, eastGate] = [west[0], eastWay];
   t.is(planned(eastGate), d.way.length, 'the east gate\'s corridor is the dry trip\'s');
   t.true(planned(south) < planned(eastGate) - 30, `the south gate's corridor ${planned(south)} cells`);
   t.true(2 * planned(south) + south.yard < 2 * planned(eastGate) + eastGate.yard, 'by the planned corridors the south gate too');
+});
+
+// ------------------------------------------------------------------------------------------------ the last hops outside (Nov 28 review)
+
+/** The south gate's spot (lure.ts inGateSpot: 3-6 out of (-549, 63, 2215), 1-2 aside of its lane). */
+const inSouthSpot = (p: Pos) => p.z - 2215 >= 3 && p.z - 2215 <= 6 && Math.abs(p.x + 549) >= 1 && Math.abs(p.x + 549) <= 2;
+const SOUTH_GATE = { at: at(-549, 63, 2215), side: 'south' as const, outer: at(-549, 63, 2217) };
+/**
+ * The bank south-west of the yard as the first dry trip's dump has it (its tops, y 60 + the digit, x -580..-538, z
+ * 2216..2226; solid, its caves left out): the strip along the fence at the yard's level (62) ends at x -568, the bank
+ * climbs to 68 south of it, and the corridor to the south gate came along its top at z 2218 and down it straight east.
+ */
+const BANK = [
+  '6667777777777222222222222222222222222222222', '6667777777777222222222222222222222222222222', '6666777777777778888887766543332222222222222',
+  '6666677777777778888887777655433222222222222', '6666667777777778888778888766543222222222222', '6666667777777777777777788766643222222233333',
+  '6666666777777777777777777776643222223335655', '6666766777777777777777777777653322333578877', '666666666777777777777777777776332335899::98',
+  '6666666666677777777777666666653322334799:98', '6666666666666777777776655555533222225589:98'
+];
+function bankGround(): Ground {
+  const top = (x: number, z: number) => {
+    if (z <= 2215) return 62;
+    const row = BANK[Math.min(BANK.length - 1, z - 2216)];
+    return 60 + row.charCodeAt(Math.max(0, Math.min(row.length - 1, x + 580))) - 48;
+  };
+  const y0 = 56, height = 24, cols: Record<string, (string | null)[]> = {};
+  for (let x = -600; x <= -520; x++) for (let z = 2190; z <= 2250; z++) {
+    const h = top(x, z), col: string[] = [];
+    for (let y = y0; y < y0 + height; y++) col.push(y < h ? 'dirt' : y === h ? 'grass_block[snowy=false]' : 'air');
+    if (z === 2215 && x >= -565 && x <= -533) col[63 - y0] = x === -549 ? 'oak_fence_gate[facing=south,in_wall=false,open=false,powered=false]' : 'oak_fence[east=true,north=false,south=false,waterlogged=false,west=true]';
+    cols[`${x},${z}`] = col;
+  }
+  return Ground.fromDump({ y0, height, cols });
+}
+/**
+ * The last hops outside from `from` (the bot on `bot`), planned as the run plans them (lure.ts outsideSpot) until the
+ * gate's spot: each spot's way the game's own (sameWay) and no trap by it; the spots. `way`: the corridor, each ask's
+ * rest of it from its cell nearest the ward (else the outer cell alone).
+ */
+function lastHops(t: ExecutionContext, g: Ground, from: Pos, bot: Pos, o: Omit<HopOpts, 'bot'>, way?: readonly Pos[]): Spot[] {
+  const yardG: YardGround = { ...LIVE_YARD, built: [] };
+  const out: Spot[] = [];
+  let wc = from, me = bot, used: { at: Pos; t: number }[] = [];
+  const restOf = (p: Pos) => (way ? way.slice(way.reduce((b, c, i) => (flat(c, p) < flat(way[b], p) ? i : b), 0)) : [SOUTH_GATE.outer]);
+  for (let k = 0; k < 5; k++) {
+    const s = outsideSpot(g, SOUTH_GATE, wc, restOf(wc), { ...o, bot: me, used, now: 0 }, 22);
+    if ('why' in s) { t.fail(`no spot from ${key(wc)}: ${s.why}`); return out; }
+    out.push(s);
+    const same = sameWay(withBlock(g, s.block, 'fletching_table'), s.path, { yard: yardG });
+    t.true(same.ok, `the way to ${key(s.block)}: ${same.ok ? '' : `${same.what} by ${key(same.from)}`}`);
+    t.is(trapNear(g, s.block), undefined, `no trap by ${key(s.block)}`);
+    t.log(`${key(wc)} -> ${key(s.block)}${s.final ? ` (${s.final})` : ''}${s.note ? `: ${s.note}` : ''}`);
+    if (s.final === 'gate') return out;
+    wc = s.reach;
+    me = s.botStand;
+    used = [{ at: s.block, t: 0 }];
+  }
+  t.fail('the gate\'s spot not reached in 5 spots');
+  return out;
+}
+/** The straight way from the bank's top to the cell the last hop's spot took on Nov 28's ground (no sameWay asked of it then): not the game's. */
+function straightDown(g: Ground): ReturnType<typeof sameWay> | string {
+  const yardG: YardGround = { ...LIVE_YARD, built: [] }, old = at(-550, 63, 2218), lured = withBlock(g, old, 'fletching_table');
+  const w = pathFor(lured, at(-563, 69, 2218), reachCells(lured, old, 'lead', { yard: yardG }), 'lead', { yard: yardG });
+  return w.ok ? sameWay(lured, w.cells, { yard: yardG }) : 'no way';
+}
+
+test('The last hops outside (Nov 28 review): from the bank\'s top (-563, 69, 2218) the south gate\'s spot is asked a hop\'s every test (sameWay, a trap, the keep-offs), not a short way alone: the straight way down to (-550, 63, 2218) the spot took is not the game\'s (a drop of 3 at (-555, 63, 2217) by (-555, 66, 2218)), so the last hop comes down the slope south of it to 1 from the spot, its note says so, and the next takes the spot, both ways the game\'s', (t) => {
+  const g = bankGround();
+  const sw = straightDown(g);
+  t.like(sw as object, { ok: false, at: at(-555, 63, 2217), from: at(-555, 66, 2218) }, JSON.stringify(sw));
+  const spots = lastHops(t, g, at(-563, 69, 2218), at(-560, 69, 2219), { yard: { ...LIVE_YARD, built: [] } });
+  t.true(spots.length >= 2, 'a hop on first, then the spot');
+  t.false(spots.some(s => key(s.block) === '-550,63,2218'), 'not the cell the bare short way took');
+  t.regex(spots[0].note ?? '', /^the last hop outside: from \(-?\d+, \d+, \d+\) the south gate's spot at \(-?\d+, 63, \d+\)$/);
+  const last = spots[spots.length - 1];
+  t.is(last.final, 'gate');
+  t.true(inSouthSpot(last.block), key(last.block));
+});
+
+(fs.existsSync(DRY_DUMP) ? test : test.skip)('The last hops outside (Nov 28 review), on the first dry trip\'s own ground (its dump): from hop 6\'s end (-563, 69, 2218) the south gate\'s spot is reached by ways the game keeps to, not by the straight way down the bank the spot took (a drop of 3 at (-555, 63, 2217)); from the gate\'s outer cell its spot passes (PREP\'s test of the gate)', (t) => {
+  const d = JSON.parse(fs.readFileSync(DRY_DUMP, 'utf8')) as { way: Pos[]; ground: Parameters<typeof Ground.fromDump>[0] };
+  const g = Ground.fromDump(d.ground);
+  t.like(straightDown(g) as object, { ok: false, at: at(-555, 63, 2217), from: at(-555, 66, 2218) });
+  // (the dry run's own options: the way may walk back first, the yard's ground)
+  const spots = lastHops(t, g, at(-563, 69, 2218), at(-560, 69, 2219), { retrace: true, yard: { ...LIVE_YARD, built: [] } });
+  t.is(spots[spots.length - 1]?.final, 'gate');
+  t.true(inSouthSpot(spots[spots.length - 1].block));
+  t.false(spots.some(s => key(s.block) === '-550,63,2218'));
+  // from the outer cell, where the corridor ends: a cell of the spot passes at once (the south gate is kept at PREP)
+  const near = outsideSpot(g, SOUTH_GATE, SOUTH_GATE.outer, [SOUTH_GATE.outer], { bot: SOUTH_GATE.outer, yard: { ...LIVE_YARD, built: [] } }, 22);
+  t.true(!('why' in near) && near.final === 'gate' && inSouthSpot(near.block), JSON.stringify(near));
+});
+
+/** The corridor's cells down the bank to the south gate on the Nov 28 ground (-559, 68, 2218) to (-554, 65, 2218): from none of them a last hop passes, every way from them by the drop of 3 at (-555, 63, 2217). */
+const onBankDown = (p: Pos) => p.z === 2218 && p.x >= -559 && p.x <= -554;
+/** The first dry trip's village's area (brain.json, the west village (-693, 69, 2262)): the corridor's `home`. */
+const WEST_AREA = { x1: -760, z1: 2204, x2: -628, z2: 2326 };
+/**
+ * The hop into HOP_MAX + 1 of the gate's spot, from (-581, 67, 2218) on `g` along `way` (the bot 3 behind on it): the
+ * hop along the corridor would end at (-559, 68, 2218), the top of the bank's way down, where no last hop is; it ends
+ * where they are, its note says why, and the chain comes to the spot. Committed and not.
+ */
+function intoTheSpot(t: ExecutionContext, g: Ground, way: readonly Pos[], o: Omit<HopOpts, 'bot' | 'retrace'>): void {
+  const i = way.findIndex(c => key(c) === '-581,67,2218');
+  t.true(i >= 3, 'the corridor by (-581, 67, 2218)');
+  // (the corridor's own cell 22 on, the hop's aim: on the bank's way down)
+  t.true(onBankDown(way[i + 22]), `the corridor's point 22 on ${key(way[i + 22])}`);
+  for (const retrace of [false, true]) {
+    const spots = lastHops(t, g, way[i], way[i - 3], { ...o, retrace }, way);
+    t.true(spots.length >= 2, `${retrace ? 'not committed' : 'committed'}: a hop on first, then the last ones`);
+    t.not(key(spots[0].block), '-559,68,2218', 'not the hop along to the bank\'s way down');
+    t.regex(spots[0].note ?? '', /^the hop on to the south gate's spot: to \(-56\d, 69, 2218\), from whose end the last hops find it \(not \(-559, 68, 2218\): no cell of the south gate's spot passes from \(-559, 69, 2218\): /);
+    t.false(spots.some(s => onBankDown(s.reach)), `no hop ends on the bank's way down: ${spots.map(s => key(s.reach)).join(' ')}`);
+    const last = spots[spots.length - 1];
+    t.is(last?.final, 'gate');
+    t.true(inSouthSpot(last.block), key(last.block));
+  }
+}
+
+test('The hop into the last hops\' reach (Nov 28 review): on the bank table, from (-581, 67, 2218) along the corridor down the bank (the bot 3 behind), the hop that brings the ward within HOP_MAX + 1 of the south gate\'s spot is asked the last hops from its end: the hop along would end at (-559, 68, 2218), the top of the corridor\'s way down the bank, from where no cell of the spot passes and no last hop is (the next ask stalled there); it ends at (-562, 69, 2218) by a lure at (-561, 69, 2218), its note says why, and the chain comes down the slope to the spot. SURVEY\'s approach plans through on it', (t) => {
+  const g = bankGround(), yardG: YardGround = { ...LIVE_YARD, built: [] };
+  const c = corridor(g, at(-598, 67, 2218), SOUTH_GATE.outer, { yard: yardG, retrace: true });
+  if (!c.ok) { t.fail(`no corridor on the bank: ${c.text}`); return; }
+  intoTheSpot(t, g, c.cells, { yard: yardG });
+  t.is(approachWhy(g, SOUTH_GATE, c.cells, { yard: yardG }, at(-693, 69, 2262)), undefined);
+});
+
+(fs.existsSync(DRY_DUMP) ? test : test.skip)('The hop into the last hops\' reach (Nov 28 review), on the first dry trip\'s own ground (its dump): the ward at the south corridor\'s cell (-581, 67, 2218) (3 on from where Nov 28\'s hop 5 ended, as a slow or a miss leaves it) is not led to (-559, 68, 2218) to stall: the hop ends where the last hops come to the spot, and they do. SURVEY\'s approach to the south gate plans through on that ground (in under 3 s); to the east gate it does not (its corridor round the yard\'s south-east corner)', (t) => {
+  const d = JSON.parse(fs.readFileSync(DRY_DUMP, 'utf8')) as { way: Pos[]; ground: Parameters<typeof Ground.fromDump>[0] };
+  const g = Ground.fromDump(d.ground), yardG: YardGround = { ...LIVE_YARD, built: [] };
+  const c = corridor(g, d.way[0], SOUTH_GATE.outer, { home: { ...WEST_AREA }, yard: yardG, retrace: true });
+  if (!c.ok) { t.fail(`no corridor to the south gate: ${c.text}`); return; }
+  t.is(c.cells.length, 139);
+  intoTheSpot(t, g, c.cells, { home: { ...WEST_AREA }, yard: yardG });
+  const t0 = Date.now();
+  t.is(approachWhy(g, SOUTH_GATE, c.cells, { home: { ...WEST_AREA }, yard: yardG }, at(-693, 69, 2262)), undefined);
+  t.true(Date.now() - t0 < 3000, `${Date.now() - t0} ms`);
+  const eastGate = { at: at(-533, 63, 2183), side: 'east' as const, outer: at(-531, 63, 2183) };
+  t.is(d.way.length, 189);
+  t.regex(approachWhy(g, eastGate, d.way, { home: { ...WEST_AREA }, yard: yardG }, at(-693, 69, 2262)) ?? '', /^the hops from \(-?\d+, \d+, \d+\) do not come to the east gate's spot/);
+});
+
+test('SURVEY plans the approach to the gate\'s spot as the run plans its hops (Nov 28 review): with a path all round the south gate\'s spot outside (27 round its middle, a lure goes on none of it) but the spot\'s own lawn, PREP takes the south gate (its spot passes from the outer cell) and the trip walks out, but no hop comes within HOP_MAX + 1 of the spot: the trip ends at the village before any lure, the site\'s word "no way", the ground dumped', async (t) => {
+  const mid = { x: -547, z: 2220 }, spotCell = (x: number, z: number) => z >= 2218 && z <= 2221 && [-551, -550, -548, -547].includes(x);
+  const paved = (p: Pasture) => {
+    for (let x = -575; x <= -519; x++) for (let z = 2216; z <= 2248; z++) {
+      if (flat({ x: x + 0.5, z: z + 0.5 }, mid) <= 27 && !spotCell(x, z)) p.set(at(x, 62, z), 'dirt_path');
+    }
+  };
+  const p = homestead({ village: villageAt(SOUTH_BELL) });
+  paved(p);
+  await prepared(t, p);
+  t.is(peekFetch(p.world).trip?.gate.side, 'south', 'the south gate: its spot passes from the outer cell');
+  const r = await trip(p);
+  t.log(p.said.filter(x => /set out|no villager's way|first lure|hop/.test(x)).join('\n'));
+  t.true(r.untried, r.text);
+  t.regex(r.text, /^no villager's way home from \(-560, 63, 2330\): the hops from \(-?\d+, 63, \d+\) do not come to the south gate's spot( \(.*\))?: /);
+  t.deepEqual(p.changed.filter(c => c.how === 'placed' && idOf(c.to) === 'fletching_table').map(c => key(c.at)), [], 'no lure down');
+  const site = p.world.villages!.sites[0];
+  t.is(site.fetch?.kind, 'no way');
+  t.true(p.dumps.some(d => d.name === 'fetch-way' && /do not come to the south gate's spot/.test(String((d.data as { why?: string }).why))), 'the ground dumped');
+  invariants(t, p);
+});
+
+test('PREP refuses a gate whose spot outside has no cell a ward takes a lure at (water under every cell of it, at every level): the trip goes by another and the PREP line says why; with every gate\'s spot so, no trip is prepared, with the reason (never set out to fail at the gate)', async (t) => {
+  const p = homestead({ village: villageAt(SOUTH_BELL) });
+  const ruin = (side: keyof typeof YARD_GATES) => {
+    const g = YARD_GATES[side], [dx, dz] = ({ north: [0, -1], east: [1, 0], south: [0, 1], west: [-1, 0] } as const)[side];
+    for (let n = 3; n <= 6; n++) for (const a of [1, -1, 2, -2]) p.set(at(g.x + n * dx - a * dz, 62, g.z + n * dz + a * dx), 'water[level=0]');
+  };
+  ruin('south');
+  const r = await prepNow(p);
+  t.true(r.prepared, r.text);
+  const tp = peekFetch(p.world).trip!;
+  t.not(tp.gate.side, 'south');
+  t.false(tp.spare.some(w => w.side === 'south'), 'nor a spare');
+  const line = p.said.find(x => /prep read:/.test(x)) ?? '';
+  t.regex(line, /; not the south gate's spot outside has no cell a ward led to its outer cell \(-549, 63, 2217\) takes a lure at: the nearest \(-5\d\d, 6[234], 22\d\d\): /, line);
+  t.log(line);
+  const q = homestead({ village: villageAt(SOUTH_BELL) });
+  for (const side of ['north', 'east', 'south', 'west'] as const) {
+    const g = YARD_GATES[side], [dx, dz] = ({ north: [0, -1], east: [1, 0], south: [0, 1], west: [-1, 0] } as const)[side];
+    for (let n = 3; n <= 6; n++) for (const a of [1, -1, 2, -2]) q.set(at(g.x + n * dx - a * dz, 62, g.z + n * dz + a * dx), 'water[level=0]');
+  }
+  const s = await prepNow(q);
+  t.falsy(s.prepared, s.text);
+  t.regex(s.text, /^not prepared: no villager way from a gate to the lock: .*the south gate's spot outside has no cell/);
+  t.is(peekFetch(q.world).trip, undefined, 'no trip');
 });
 
 /** A village on the lawn at `bell` (its area 30 round it), for the gate's choice. */
@@ -2436,7 +2633,7 @@ test('Gate by the whole lead (Nov 28), on the pasture: PREP takes the gate whose
   }
 });
 
-test('Gate by the whole lead (Nov 28): the trip\'s need is the gate\'s it goes by. A dry run\'s measure by another gate (its outer cell kept with it, `pathGate`) is taken off at PREP, so the set-out\'s "need N s" is the south gate\'s estimate (fetch.ts needParts, as the choice); the dry run then measures the south gate and keeps that gate with its measure; a measure by the trip\'s own gate, or one written before its gate was, is kept and counted', async (t) => {
+test('Gate by the whole lead (Nov 28): the trip\'s need is the gate\'s it goes by. A dry run\'s measure by another gate (its outer cell kept with it, `pathGate`) is taken off at PREP, so the set-out\'s "need N s" is the south gate\'s estimate (fetch.ts needParts, as the choice); the dry run then measures the south gate and keeps that gate with its measure; a measure by the trip\'s own gate is kept and counted, and one written before its gate was (the first dry trip\'s, the east gate\'s 189 cells: 421 s for the south gate\'s trip, its estimate 401) is taken off too, the set-out\'s need the estimate', async (t) => {
   const p = homestead({ village: villageAt(SOUTH_BELL) });
   fetchOf(p.world).dry = true;
   const site = p.world.villages!.sites[0];
@@ -2449,7 +2646,7 @@ test('Gate by the whole lead (Nov 28): the trip\'s need is the gate\'s it goes b
   t.is((site.fetch as { pathGate?: Pos }).pathGate, undefined);
   t.true(p.said.some(x => /the dry run's measure \(the corridor 170 cells, the walk out 30 s\) was by the gate out at \(-549, 63, 2117\): not this trip's/.test(x)), p.said.join('\n'));
   const want = startNeed(needParts({ x: site.x, z: site.z }, HOME, tp.gate.outer, tp.gate.yard));
-  t.not(want, startNeed(needParts({ ...site, fetch: { at: 0, ok: true, kind: 'late', why: '', n: 1, pathLen: 170, outS: 30 } }, HOME, tp.gate.outer, tp.gate.yard)), 'the estimate is not the north gate\'s measure');
+  t.not(want, startNeed({ ...needParts({ x: site.x, z: site.z }, HOME, tp.gate.outer, tp.gate.yard), toGate: 170, outS: 30 }), 'the estimate is not the north gate\'s measure');
   const r = await trip(p);
   t.is(r.mark, 'same', r.text);
   t.log(p.said.filter(x => /prep read|set out|out of the yard|dry:/.test(x)).join('\n'));
@@ -2458,23 +2655,38 @@ test('Gate by the whole lead (Nov 28): the trip\'s need is the gate\'s it goes b
   t.true(p.said.some(x => /out of the yard by its south gate \(-549, 63, 2215\)/.test(x)), 'out by the south gate');
   // (its yard way asked with the ring, as PREP's was: the first dry trip's was asked with none, Nov 28)
   t.true(p.said.some(x => /dry: the south gate, the yard's way \d+$/.test(x)), 'the dry run\'s yard way found');
+  // (the dry run plans the last hop outside to the gate's spot, as the run does: the first dry trip stopped its plan
+  // within HOP_MAX of the gate and never asked the spot)
+  const spotLine = p.said.find(x => /dry: hop \d+, the south gate's spot: /.test(x)) ?? '';
+  const spotAt = /-> \((-?\d+), (-?\d+), (-?\d+)\)$/.exec(spotLine);
+  t.truthy(spotAt, p.said.filter(x => /dry:/.test(x)).join('\n'));
+  if (spotAt) t.true(inSouthSpot(at(Number(spotAt[1]), Number(spotAt[2]), Number(spotAt[3]))), spotLine);
   // the dry run's own measure, of the south gate
   t.true((site.fetch?.pathLen ?? 0) > 50, JSON.stringify(site.fetch));
   t.deepEqual((site.fetch as { pathGate?: Pos }).pathGate, tp.gate.outer);
-  // kept: a measure by the trip's own gate, and one from before the gate was written with it (the first dry trip's)
+  // a measure by the trip's own gate: kept and counted; one from before the gate was written with it (the first dry
+  // trip's, Nov 28): of no gate known, taken off at PREP and the set-out's need the estimate
   for (const pathGate of [at(-549, 63, 2217), undefined]) {
     const q = homestead({ village: villageAt(SOUTH_BELL), candidates: 0 });
     const s = q.world.villages!.sites[0];
     s.fetch = { at: q.now(), ok: true, kind: 'late', why: 'measured by a dry run', n: 1, pathLen: 150, outS: 40, ...(pathGate ? { pathGate } : {}) } as typeof s.fetch;
     await prepared(t, q);
-    t.is(peekFetch(q.world).trip?.gate.side, 'south');
-    t.like(s.fetch, { pathLen: 150, outS: 40 }, `the measure ${pathGate ? 'by the south gate' : 'with no gate'} kept`);
-    const need = startNeed(needParts(s, HOME, at(-549, 63, 2217), peekFetch(q.world).trip!.gate.yard));
+    const qt = peekFetch(q.world).trip!;
+    t.is(qt.gate.side, 'south');
+    const counted = startNeed(needParts({ ...s, fetch: { ...s.fetch!, pathLen: 150, outS: 40, pathGate: at(-549, 63, 2217) } as typeof s.fetch }, HOME, qt.gate.outer, qt.gate.yard));
+    const estimate = startNeed(needParts({ x: s.x, z: s.z }, HOME, qt.gate.outer, qt.gate.yard));
+    t.not(counted, estimate);
+    if (pathGate) t.like(s.fetch, { pathLen: 150, outS: 40 }, 'the measure by the south gate kept');
+    else {
+      t.like(s.fetch, { pathLen: undefined, outS: undefined }, 'the measure with no gate taken off');
+      t.true(q.said.some(x => /the dry run's measure \(the corridor 150 cells, the walk out 40 s\) was by a gate not on the record: not this trip's, its need the estimate/.test(x)), q.said.join('\n'));
+    }
     // the trip out on it (nobody to take at the village: its word written, the measure and its gate kept with it)
     const u = await trip(q);
     t.true(u.untried, u.text);
-    t.is(Number(/set out for \(-560, 2330\): need (\d+) s/.exec(q.said.join('\n'))?.[1]), Math.round(need), 'the measure counted');
+    t.is(Number(/set out for \(-560, 2330\): need (\d+) s/.exec(q.said.join('\n'))?.[1]), Math.round(pathGate ? counted : estimate), pathGate ? 'the measure counted' : 'the estimate');
     t.not(s.fetch?.why, 'measured by a dry run', 'the word the trip wrote');
-    t.deepEqual(s.fetch && { pathLen: s.fetch.pathLen, outS: s.fetch.outS, pathGate: (s.fetch as { pathGate?: Pos }).pathGate }, { pathLen: 150, outS: 40, pathGate }, 'kept on the trip\'s word');
+    t.deepEqual(s.fetch && { pathLen: s.fetch.pathLen, outS: s.fetch.outS, pathGate: (s.fetch as { pathGate?: Pos }).pathGate },
+      pathGate ? { pathLen: 150, outS: 40, pathGate } : { pathLen: undefined, outS: undefined, pathGate: undefined }, 'the trip\'s word');
   }
 });

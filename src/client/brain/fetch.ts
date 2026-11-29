@@ -531,13 +531,27 @@ export const need = (p: NeedParts): number => needTerms(p).reduce((a, t) => a + 
 export const needMs = (p: NeedParts): number => (startNeed(p) + NEED_PAD_S) * 1000;
 
 /**
+ * Whether a site's measure (a dry run's corridor cells and walk out, `site.fetch`) is of the yard gate whose outer cell
+ * is `gate`: the dry run keeps the outer cell of the gate it went by with it (`pathGate`, lure.ts dryRun). A measure
+ * with no gate kept is of none (its gate is not known: the first dry trip's, Nov 28, was the east gate's 189 cells and
+ * the next trip goes by the south gate, whose own is 139). Pure; a hand-written record that is no cell is no gate.
+ */
+export function measuredBy(f: unknown, gate: { x: number; z: number }): boolean {
+  const by = isObj(f) ? f.pathGate : undefined;
+  return isObj(by) && fin(by.x) && fin(by.z) && Math.floor(by.x) === Math.floor(gate.x) && Math.floor(by.z) === Math.floor(gate.z);
+}
+
+/**
  * A site's parts as the records have them: the walk out from `from` (where the bot sets out), the way home from it to
- * the yard gate's outer cell (the corridor's measured cells, `site.fetch.pathLen`, else the straight way and a
- * quarter), the yard way's cells (PREP's), the walk out's seconds where a dry run timed them. Hand-written records
- * are guarded: what is not a positive number is not known.
+ * the yard gate's outer cell `gate` (the corridor's measured cells, `site.fetch.pathLen`, else the straight way and a
+ * quarter), the yard way's cells (PREP's), the walk out's seconds where a dry run timed them. A measure counts only for
+ * the gate it was measured by (measuredBy): by another gate, or with no gate kept with it, the way home and the walk
+ * out are the estimate (else the next dawn reckoned the east gate's 421 s for the south gate's trip, Nov 28: its own
+ * 382 s, its estimate 401 s). Hand-written records are guarded: what is not a positive number is not known.
  */
 export function needParts(site: Pick<VillageSite, 'x' | 'z' | 'fetch'>, from: { x: number; z: number }, gate: { x: number; z: number }, yard: number): NeedParts {
-  const f: unknown = site.fetch, path = isObj(f) && fin(f.pathLen) && f.pathLen > 0 ? f.pathLen : undefined, outS = isObj(f) && fin(f.outS) && f.outS > 0 ? f.outS : undefined;
+  const f: unknown = site.fetch, m = isObj(f) && measuredBy(f, gate) ? f : undefined;
+  const path = m && fin(m.pathLen) && m.pathLen > 0 ? m.pathLen : undefined, outS = m && fin(m.outS) && m.outS > 0 ? m.outS : undefined;
   return { out: horiz(from, site), toGate: path ?? STRETCH * horiz(site, gate), yard: Math.max(0, yard), ...(outS === undefined ? {} : { outS }) };
 }
 

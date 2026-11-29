@@ -7,13 +7,14 @@ import { out as afield } from './pockets.js';
 import { Ground, offSegment, readBand } from './boatroute.js';
 import {
   APPROACH_FIRST_S, APPROACH_S, BELL, FIRST_TRIES, GATE_OPEN_MAX, HOLD_MS, HOP_LEN, HOP_MAX, HOP_MIN, IN_BY, LAST_P, LURES, MISSES, MISSES_TRIP,
-  NEUTRAL_MAX, NIGHT, RELEASE_R, RIVAL_R, SESSION, STILL_S, YARD_HOP, clock, dropEntry, endTrip, fetchOf, floorOk, journal, needLeft, needParts, newTrip,
+  NEUTRAL_MAX, NIGHT, RELEASE_R, RIVAL_R, SESSION, STILL_S, YARD_HOP, clock, dropEntry, endTrip, fetchOf, floorOk, journal, measuredBy, needLeft, needParts, newTrip,
   noteWhy, peekFetch, reconcile, restoreAll, settle, startLate, startNeed, tripTo, beat, cutTrip, undo, wardSeen,
   type Change, type ClockSays, type FetchMemory, type LureClock, type Looked, type Trip, type Ward, type WardSight, type YardGateWay
 } from './fetch.js';
 import {
-  RETRACE_DROP, botStand, corridor, fenceFaults, firstSpot, gateLane, hopSpot, inLock, lockOf, pathFor, reachCells, ringPlanOf, stand, step as walkStep, withBlock, yardWay, isStand,
-  type Area, type Circle, type FenceRead, type HopSpot, type JobSite, type Lock, type NoWay, type Stand, type YardGround
+  HOP_NODES, HOP_PATH, RETRACE_DROP, TRAP_R, botStand, corridor, fenceFaults, firstSpot, gateLane, hopSpot, inLock, lockOf, pathFor, reachCells, ringPlanOf, sameWay, stand,
+  step as walkStep, trapNear, wayText, withBlock, yardWay, isStand,
+  type Area, type Circle, type FenceRead, type HopOpts, type HopSpot, type JobSite, type Lock, type NoWay, type Stand, type YardGround
 } from './villagerwalk.js';
 import { SIDE_STEP, gateRead, gatesRead, inFence, outByGate, shutGate, strictGates, strictSet, yardGates, yardWhy, type YardGate } from './yardgates.js';
 import { ILLAGER, JOB_SITE, USED_VILLAGERS, peekVillages, pennedIn, siteNow, usedHow, variantOf, villagesOf, type Seen, type VillageSite } from './village.js';
@@ -555,6 +556,25 @@ async function readYard(ctx: GoalContext, g: Ground): Promise<void> {
   const y = ctx.world.yard;
   if (y) await g.read(ctx, y.x1 - 4, y.z1 - 4, y.x2 + 4, y.z2 + 4);
 }
+/** How far round a gate's spot's middle its test reads (gateSpotWhy): the spot, the trap test's TRAP_R and the 6 of its way back, the bot's cell. */
+const SPOT_READ = TRAP_R + 6 + 4;
+/** The ground round each yard gate's spot (PREP part 1, for gateSpotWhy): the yard's read reaches 4 out, the spot 6 and its tests 16 beyond. */
+async function readGateSpots(ctx: GoalContext, g: Ground): Promise<void> {
+  for (const gt of yardGates(ctx.world)) {
+    const m = gateSpotMid({ at: gt.gate, side: gt.side });
+    await g.read(ctx, Math.floor(m.x) - SPOT_READ, Math.floor(m.z) - SPOT_READ, Math.floor(m.x) + SPOT_READ, Math.floor(m.z) + SPOT_READ);
+  }
+}
+/**
+ * Why no trip may go by a gate for its spot (4.2 S_gate, where the last hop outside ends): no cell of it passes a hop's
+ * tests (nearSpot) for a ward standing at the gate's outer cell, where the corridor ends and the last hops follow it
+ * to (the bot beside it). The ground's own tests (the keep-offs of the trip's morning are not known at PREP: the run
+ * asks them; nor is the corridor: SURVEY asks the hops along it to the spot, approachWhy). Undefined when one passes.
+ */
+function gateSpotWhy(g: Ground, world: WorldMemory, gate: Pick<YardGateWay, 'at' | 'side' | 'outer'>): string | undefined {
+  const s = nearSpot(g, gate.outer, gateSpotCells(gate, gate.outer), { bot: gate.outer, yard: yardGround(world) });
+  return 'why' in s ? `the ${gate.side} gate's spot outside has no cell a ward led to its outer cell ${fmt(gate.outer)} takes a lure at: ${s.why}` : undefined;
+}
 
 /**
  * The way outside the fence a trip's lead takes from the village to a gate's outer cell, in cells, as the clock reckons
@@ -569,27 +589,32 @@ const leadOutside = (site: { x: number; z: number }, outer: { x: number; z: numb
 const leadOf = (site: { x: number; z: number }, gate: Pick<YardGateWay, 'outer' | 'yard'>): number => LEAD_OUT * leadOutside(site, gate.outer) + LEAD_YARD * gate.yard;
 
 /**
- * The yard gates with a lane and a villager's way across the yard to S_out (4.1 part 1c), the least lead of the whole
- * trip first (leadOf: the way outside from the village to the gate's outer cell counted 2 a cell, the yard's way 1),
- * ties by the yard's way, then by the straight way: the trip's gate and its spares, and each one's lead in words. Or
- * why none.
+ * The yard gates with a lane, a villager's way across the yard to S_out and a spot outside the last hop ends in
+ * (gateSpotWhy) (4.1 part 1c), the least lead of the whole trip first (leadOf: the way outside from the village to the
+ * gate's outer cell counted 2 a cell, the yard's way 1), ties by the yard's way, then by the straight way: the trip's
+ * gate and its spares, and each one's lead in words (with the gates refused for their spot). Or why none.
  */
 export async function gateWays(ctx: GoalContext, g: Ground, lock: Lock, site: { x: number; z: number }, how: 'dig' | 'dry'): Promise<{ ways: YardGateWay[]; cells: Map<string, Pos[]>; words: string } | { why: string }> {
   const ring = ringFor(ctx.world);
-  const ways: (YardGateWay & { lead: number; straight: number })[] = [], cells = new Map<string, Pos[]>(), why: string[] = [];
+  const ways: (YardGateWay & { lead: number; straight: number })[] = [], cells = new Map<string, Pos[]>(), why: string[] = [], spots: string[] = [];
   for (const gate of yardGates(ctx.world)) {
     stopped(ctx);
     const lane = await laneWhy(ctx, g, gate, how);
     if (lane) { why.push(lane); continue; }
     const w = yardWay(g, gate, lock.sOut, { yard: yardGround(ctx.world), ...ring });
     if (!w.ok) { why.push(`the ${gate.side} gate: ${w.text}`); continue; }
+    // (its spot, where the trip's last hop outside ends, 4.2 S_gate: a cell of it a hop's tests pass from the gate's
+    // outer cell, where the corridor ends (nearSpot); none, and a trip by the gate would set out to fail at it)
+    const spot = gateSpotWhy(g, ctx.world, { at: gate.gate, side: gate.side, outer: gate.outer });
+    if (spot) { why.push(spot); spots.push(spot); continue; }
     const way = { at: gate.gate, side: gate.side, inner: gate.inner, outer: gate.outer, yard: w.len };
     ways.push({ ...way, lead: leadOf(site, way), straight: horiz(site, gate.outer) });
     cells.set(gate.side, w.cells);
   }
   if (!ways.length) return { why: `no villager way from a gate to the lock: ${why.join('; ') || 'no yard gate'}` };
   ways.sort((a, b) => a.lead - b.lead || a.yard - b.yard || a.straight - b.straight);
-  const words = ways.map(w => `${w.side} ${Math.round(w.lead)} (about ${Math.round(leadOutside(site, w.outer))} outside, the yard's way ${w.yard})`).join(', ');
+  // (and the gates refused for their spot: a gate with a lane and a yard way that the trip does not go by)
+  const words = ways.map(w => `${w.side} ${Math.round(w.lead)} (about ${Math.round(leadOutside(site, w.outer))} outside, the yard's way ${w.yard})`).join(', ') + spots.map(x => `; not ${x}`).join('');
   return { ways: ways.map(({ lead: _l, straight: _s, ...w }) => w), cells, words };
 }
 
@@ -686,18 +711,20 @@ type SiteWord = NonNullable<VillageSite['fetch']> & { pathGate?: Pos };
  * fetch.ts needParts, and villagemove.ts lureNeed reads the same record) is of the gate it went by: kept for a trip by
  * that gate, taken off for a trip by another, whose need is then the estimate its choice was made on. Else the need
  * would be of one gate and the trip go by another (the first dry trip measured the east gate's 189 cells, and the west
- * village's trip now goes by the south gate). A measure written before its gate was (that first one) stays. The words
- * for PREP's line, '' when nothing was taken off.
+ * village's trip now goes by the south gate: the next dawn reckoned 421 s, the south gate's own about 382, its estimate
+ * 401, with 29 s in hand at 401 on Nov 28). A measure written before its gate was (that first one) is of no gate known:
+ * taken off too (needParts counts a measure only for its own gate, fetch.ts measuredBy: this keeps the record so). The
+ * words for PREP's line, '' when nothing was taken off.
  */
 function measureFor(world: WorldMemory, trip: Trip): string {
   const m = liveSite(world, trip)?.fetch as SiteWord | undefined;
-  if (!m?.pathGate || same(m.pathGate, trip.gate.outer) || (!fin(m.pathLen) && !fin(m.outS))) return '';
+  if (!m || (!fin(m.pathLen) && !fin(m.outS)) || measuredBy(m, trip.gate.outer)) return '';
   const was = [fin(m.pathLen) ? `the corridor ${m.pathLen} cells` : '', fin(m.outS) ? `the walk out ${m.outS} s` : ''].filter(Boolean).join(', ');
   const by = m.pathGate;
   delete m.pathLen;
   delete m.outS;
   delete m.pathGate;
-  return `; the dry run's measure (${was}) was by the gate out at ${fmt(by)}: not this trip's, its need the estimate`;
+  return `; the dry run's measure (${was}) was by ${by ? `the gate out at ${fmt(by)}` : 'a gate not on the record'}: not this trip's, its need the estimate`;
 }
 
 /** What PREP did: `prepared` once its last part is stamped; `acted` when it changed the world (a lift, a stray, a craft). */
@@ -774,6 +801,7 @@ export async function prep(ctx: GoalContext, clk: LureClock = realClock(ctx)): P
     const hall = await hallWhyNot(ctx, now, tod);
     if (hall) return declined(ctx, hall, now);
     await readYard(ctx, ground);
+    await readGateSpots(ctx, ground);
     const gw = await gateWays(ctx, ground, lock, site, (trip ? trip.dry : dryNext(world)) ? 'dry' : 'dig');
     if ('why' in gw) return declined(ctx, gw.why, now);
     const sites = await sitesNear(ctx);
@@ -1247,6 +1275,16 @@ function inGateSpot(g: Pick<YardGateWay, 'at' | 'side'>, p: Pos): boolean {
   return out >= 3 && out <= 6 && aside >= 1 && aside <= 2;
 }
 const gateSpotMid = (g: Pick<YardGateWay, 'at' | 'side'>) => { const [dx, dz] = SIDE_STEP[g.side]; return { x: g.at.x + 4.5 * dx + 1.5 * dz + 0.5, z: g.at.z + 4.5 * dz - 1.5 * dx + 0.5 }; };
+/**
+ * The gate's spot's cells (inGateSpot), nearest `to` first, at the gate's level first and then 1 up and 1 down (the
+ * land outside a gate a step off its level, as a lane may be: the east gate's on the Nov 28 ground stands at 64, the
+ * gate at 63; inGateSpot asks no level of a hop's spot).
+ */
+function gateSpotCells(g: Pick<YardGateWay, 'at' | 'side'>, to: { x: number; z: number }): Pos[] {
+  const [dx, dz] = SIDE_STEP[g.side], cells: Pos[] = [];
+  for (let n = 3; n <= 6; n++) for (const a of [1, -1, 2, -2]) for (const dy of [0, 1, -1]) cells.push({ x: g.at.x + n * dx - a * dz, y: g.at.y + dy, z: g.at.z + n * dz + a * dx });
+  return cells.sort((p, q) => horiz(p, to) - horiz(q, to) || Math.abs(p.y - g.at.y) - Math.abs(q.y - g.at.y));
+}
 
 /** The cells of the straight line from one cell to another, a cell a step (a way not read to its end yet). */
 function straight(a: Pos, b: Pos): Pos[] {
@@ -1255,26 +1293,72 @@ function straight(a: Pos, b: Pos): Pos[] {
   return out;
 }
 
+/** A thin block beside a cell the ward takes the lure from (villagerwalk.ts hopSpot's thinBeside, by the block's name): a fence, a gate, stairs, a slab, a bed, a chest. */
+const thinBy = (g: Ground, c: Pos) => [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0], [0, -1, 0]]
+  .some(([dx, dy, dz]) => { const id = idOf(g.state(c.x + dx, c.y + dy, c.z + dz)); return THIN.test(id) || /(_gate|_bed|chest)$/.test(id); });
+
 /**
- * A lure's cell among `cells` (nearest first) for a ward that stands by them already, the hop's least progress not
- * asked: room for the block on a full floor, a way of the lead rules from the ward to a cell beside it, the bot's
- * standing cell (botStand: seen from, within reach, walked to). The gate's spot when the last hop left it within 8.
+ * A lure's cell among `cells` (nearest first) for a ward that stands by them already: the hop's least progress not
+ * asked, but every other question hopSpot asks of a spot (villagerwalk.ts), with the same keep-offs (`o`, a hop's):
+ * room for the block on a full floor (not a path block or farmland), not a cell a lure stood in within 20 s, a cell
+ * the ward takes it from with no thin block beside it, a way of the lead rules to it (one the ward climbs back first
+ * while the trip is not committed, `retrace`) with every cell of it and the spot's own kept off others' builds, the
+ * avoid circles, the `keep` boxes and RIVAL_R off every free job site but the exempt ones, the game's way the lead's own
+ * (sameWay, but for a way all in the origin village's area, as hopSpot), no trap within TRAP_R (trapNear), the bot's
+ * standing cell (botStand). The gate's spot when the last hop left the ward within 8 of it, and UNWEDGE's spot on the
+ * ward's other side. Asked with no sameWay, trap or rival test it took a way the game does not keep to: on the Nov 28
+ * ground the south gate's spot from (-563, 69, 2218), straight down the bank south-west of the yard, where the game
+ * drops 3 at (-555, 63, 2217) by (-555, 66, 2218) and the lead rules do not. Or why none: the nearest cell's reason.
  */
-function nearSpot(plan: Plan, world: WorldMemory, wc: Pos, cells: readonly Pos[], me: Pos, now: number): HopSpot | undefined {
-  const g = plan.ground, yard = yardGround(world);
+function nearSpot(g: Ground, wc: Pos, cells: readonly Pos[], o: HopOpts): HopSpot | { why: string } {
+  const walk = { ...(o.yard ? { yard: o.yard } : {}), ...(o.open ? { open: o.open } : {}), ...(o.ringed ? { ringed: o.ringed } : {}) };
+  const offs = { ...walk, zones: o.zones, avoid: o.avoid, keep: o.keep, sites: o.sites, home: o.home, lifted: o.lifted, hall: o.hall, lures: o.lures };
+  // (the reason said is the nearest cell's that came furthest: one with a way to it before one with no room)
+  let first = '', deep = '';
+  const no = (c: Pos, why: string) => { first ||= `${fmt(c)}: ${why}`; };
+  const far = (c: Pos, why: string) => { deep ||= `${fmt(c)}: ${why}`; };
+  // (the questions with no way in them once, the ways after: a way the ward walks back first, any after, as hopSpot)
+  const ready: { c: Pos; lured: ReturnType<typeof withBlock>; reach: Pos[] }[] = [];
   for (const c of cells) {
-    if (plan.used.some(u => same(u.at, c) && now - u.t < 20_000)) continue;
-    if (!CLEAR_LANE.test(idOf(g.state(c.x, c.y, c.z) ?? 'stone'))) continue;
-    const s = stand(g, c.x, c.y, c.z, 'lead', { yard });
-    if (!isStand(s) || Math.abs(s.f - c.y) > 1e-6 || /dirt_path|farmland/.test(idOf(g.state(c.x, c.y - 1, c.z)))) continue;
-    const lured = withBlock(g, c, LURE), reach = reachCells(lured, c, 'lead', { yard });
-    if (!reach.length) continue;
-    const way = pathFor(lured, wc, reach, 'lead', { yard });
-    if (!way.ok) continue;
-    const bot = botStand(lured, c, way.cells, cell(me), { yard });
-    if (bot) return { block: { ...c }, reach: way.cells[way.cells.length - 1] ?? wc, botStand: bot, path: way.cells, drop: way.drop };
+    if (same(c, wc)) { no(c, 'where the ward stands'); continue; }
+    if ((o.used ?? []).some(u => same(u.at, c) && (o.now === undefined || o.now - u.t < 20_000))) { no(c, 'a lure stood there in the last 20 s'); continue; }
+    const id = idOf(g.state(c.x, c.y, c.z));
+    if (!CLEAR_LANE.test(id)) { no(c, `${id || 'a cell not read'} is no cell a block goes into`); continue; }
+    const s = stand(g, c.x, c.y, c.z, 'lead', walk), under = idOf(g.state(c.x, c.y - 1, c.z));
+    if (!isStand(s) || Math.abs(s.f - c.y) > 1e-6 || /dirt_path|farmland/.test(under)) { no(c, `no full block under it (${under || 'not read'})`); continue; }
+    const lured = withBlock(g, c, LURE), reach = reachCells(lured, c, 'lead', walk).filter(r => !thinBy(g, r));
+    if (!reach.length) { no(c, 'no cell to take it from with no thin block beside it'); continue; }
+    ready.push({ c, lured, reach });
   }
-  return undefined;
+  for (const retrace of o.retrace ? [true, false] : [false]) {
+    for (const { c, lured, reach } of ready) {
+      const way = pathFor(lured, wc, reach, 'lead', { ...offs, ...(retrace ? { retrace: true } : {}) });
+      if (!way.ok) { no(c, `no way to it: ${wayText(way)}`); continue; }
+      // (the spot's own cell kept off as a way's are: a way into it on the ground as it is asks it)
+      const own = pathFor(g, wc, c, 'lead', { ...offs, limits: { path: HOP_PATH + 2, nodes: 2 * HOP_NODES } });
+      if (!own.ok && (own.why === 'zone' || own.why === 'rival')) { far(c, wayText(own)); continue; }
+      if (!(o.home && [c, ...way.cells].every(p => inArea(o.home, p)))) {
+        const sw = sameWay(lured, way.cells, walk);
+        if (!sw.ok) { far(c, `the game's way leaves the lead's by ${fmt(sw.from)}: ${sw.what}`); continue; }
+      }
+      const trap = trapNear(g, c, TRAP_R, walk);
+      if (trap) { far(c, `a trap within ${TRAP_R} at ${fmt(trap)}`); continue; }
+      const bot = botStand(lured, c, way.cells, o.bot, walk);
+      if (!bot) { far(c, 'no cell for the bot to stand in, see it from and walk to'); continue; }
+      return { block: { ...c }, reach: way.cells[way.cells.length - 1] ?? wc, botStand: bot, path: way.cells, drop: way.drop };
+    }
+  }
+  return { why: deep || first ? `the nearest ${deep || first}` : 'no cell to ask' };
+}
+
+/** A hop's keep-offs and the rest of its asks from where the bot stands (`me`): spotFor's, sideSpot's. */
+async function hopOpts(ctx: GoalContext, plan: Plan, t: Trip, me: Pos, now: number, inside: boolean, ring?: Area): Promise<HopOpts> {
+  const f = fetchOf(ctx.world), hall = await hallFor(ctx);
+  return {
+    bot: cell(me), retrace: !t.committed, ...(plan.home ? { home: plan.home } : {}), zones: plan.zones, avoid: plan.golem ? [...t.avoid, plan.golem] : t.avoid, sites: plan.sites,
+    lifted: liftedFor(ctx.world, plan, t), ...(hall ? { hall } : {}), lures: tripLures(f, t.id), used: plan.used, now, yard: yardGround(ctx.world),
+    ...(ring && inside ? { keep: [{ ...ring, d: 5, why: '5 off the portal\'s ring' }] } : {})
+  };
 }
 
 /**
@@ -1283,8 +1367,8 @@ function nearSpot(plan: Plan, world: WorldMemory, wc: Pos, cells: readonly Pos[]
  * least progress asked). Never in the hall, the lock or a pen, within 5 of the portal's ring, in someone's build or an
  * avoid circle.
  */
-function sideSpot(plan: Plan, world: WorldMemory, t: Trip, wc: Pos, side: Pos, me: Pos, now: number, lock: Lock | undefined, ring: Area | undefined): Spot | undefined {
-  const ax = side.x - wc.x, az = side.z - wc.z, cells: Pos[] = [];
+async function sideSpot(ctx: GoalContext, plan: Plan, t: Trip, wc: Pos, side: Pos, me: Pos, now: number, inside: boolean, lock: Lock | undefined, ring: Area | undefined): Promise<Spot | undefined> {
+  const world = ctx.world, ax = side.x - wc.x, az = side.z - wc.z, cells: Pos[] = [];
   for (let dx = -2; dx <= 2; dx++) for (let dz = -2; dz <= 2; dz++) for (let dy = -1; dy <= 1; dy++) {
     const c = { x: side.x + dx, y: wc.y + dy, z: side.z + dz };
     if ((c.x - wc.x) * ax + (c.z - wc.z) * az <= 0 || horiz(c, wc) < 1.5) continue;
@@ -1294,7 +1378,8 @@ function sideSpot(plan: Plan, world: WorldMemory, t: Trip, wc: Pos, side: Pos, m
     cells.push(c);
   }
   cells.sort((a, b) => horiz(a, side) - horiz(b, side) || Math.abs(a.y - wc.y) - Math.abs(b.y - wc.y));
-  return nearSpot(plan, world, wc, cells, me, now);
+  const s = nearSpot(plan.ground, wc, cells, await hopOpts(ctx, plan, t, me, now, inside, ring));
+  return 'why' in s ? undefined : s;
 }
 
 /** The rest of the way from where the ward stands: outside, the corridor to the gate's outer cell (planned again when it has strayed off it); in the yard, the yard's way to S_out. */
@@ -1332,7 +1417,11 @@ function wayFrom(world: WorldMemory, plan: Plan, t: Trip, wc: Pos, inside: boole
   return plan.yard!.slice(i);
 }
 
-type Spot = HopSpot & { final?: 'gate' | 'sout' };
+/** A spot: the gate's spot or S_out as the last of a stretch (`final`); `note`, how the last hops outside were planned (said). */
+export type Spot = HopSpot & { final?: 'gate' | 'sout'; note?: string };
+/** A spot's ask with the cells the trip's own circles keep off (spotOff's `kept`) added to its `used`. */
+type SpotAsk<S> = (used: readonly { at: Pos; t: number }[]) => S;
+
 /**
  * A spot asked again while it lies in one of the trip's own circles (8 round a pin, 40 round a lure a villager not to
  * take took): those keep the lure's cell off, not the ward's way, which may start in one. The whole circle is marked
@@ -1358,39 +1447,164 @@ function spotOff<S extends { block: Pos } | { why: string }>(plan: Plan, ask: ()
   }
   return { why: 'every spot near a pin' } as S;
 }
-/** The next lure's spot from where the ward stands (hopSpot), toward the way's point `len` on; the gate's spot as the last hop outside, S_out from the post as the last inside. */
-async function spotFor(ctx: GoalContext, plan: Plan, t: Trip, wc: Pos, rest: Pos[], inside: boolean, len: number, me: Pos, now: number, lock: Lock | undefined, ring?: Area, so: { side?: boolean } = {}): Promise<Spot | { why: string }> {
-  const f = fetchOf(ctx.world), kept: { at: Pos; t: number }[] = [];
-  const o = {
-    bot: cell(me), retrace: !t.committed, ...(plan.home ? { home: plan.home } : {}), zones: plan.zones, avoid: plan.golem ? [...t.avoid, plan.golem] : t.avoid, sites: plan.sites,
-    lifted: liftedFor(ctx.world, plan, t), hall: await hallFor(ctx), lures: tripLures(f, t.id), used: plan.used, now, yard: yardGround(ctx.world),
-    ...(ring && inside ? { keep: [{ ...ring, d: 5, why: '5 off the portal\'s ring' }] } : {})
+/** A spot's ask as the run wraps it (spotOff: the trip's own circles kept off); plain, `ask([])`. */
+type SpotWrap = <S extends HopSpot | { why: string }>(ask: SpotAsk<S>) => S;
+/** `o` with `used` added to its own. */
+const plusUsed = (o: HopOpts, used: readonly { at: Pos; t: number }[]): HopOpts => (used.length ? { ...o, used: [...(o.used ?? []), ...used] } : o);
+/** The asks from where a hop `s` ends: the ward at its reach, the bot on its standing cell, its lure's cell used. */
+const afterHop = (o: HopOpts, s: HopSpot): HopOpts => ({ ...o, bot: s.botStand, used: [...(o.used ?? []), { at: { ...s.block }, t: o.now ?? 0 }] });
+/** The index of `rest`'s cell nearest `p` (0 for none). */
+const nearestIn = (rest: readonly Pos[], p: { x: number; z: number }) => rest.reduce((b, c, i) => (horiz(c, p) < horiz(rest[b], p) ? i : b), 0);
+
+/**
+ * The last hops from where the ward stands within HOP_MAX + 1 of the gate's spot's middle (outsideSpot's (1)-(3)):
+ * (1) a hop spot toward its middle that lies in it; (2) a cell of it from where the ward stands, held to every test of
+ * a hop's but the least progress (nearSpot); (3) a hop on (toward its middle, else `along` the corridor) from whose
+ * end a cell of it passes, said in its `note`. Or why none.
+ */
+function lastHops(g: Ground, gate: Pick<YardGateWay, 'at' | 'side' | 'outer'>, wc: Pos, o: HopOpts, wrap: SpotWrap, along: () => HopSpot | { why: string }): Spot | { why: string } {
+  const m = gateSpotMid(gate), dm = horiz(wc, m);
+  let toward: HopSpot | undefined;
+  if (dm >= HOP_MIN + 1) {
+    const s = wrap(used => hopSpot(g, wc, m, { ...plusUsed(o, used), len: Math.round(dm) }));
+    if (!('why' in s)) { if (inGateSpot(gate, s.block)) return { ...s, final: 'gate' }; toward = s; }
+  }
+  // (2) it stands by the gate's spot already: a cell of it with a short way, no hop's least progress asked
+  const near = wrap(used => nearSpot(g, wc, gateSpotCells(gate, wc), plusUsed(o, used)));
+  if (!('why' in near)) return { ...near, final: 'gate' };
+  // (3) the last hops: a hop on whose end has a cell of the gate's spot (its lure's cell used, the bot by it)
+  const a = along(), after: string[] = [];
+  for (const s of [toward, 'why' in a ? undefined : a]) {
+    if (!s || (s === a && toward && same(toward.block, a.block))) continue;
+    const next = nearSpot(g, s.reach, gateSpotCells(gate, s.reach), afterHop(o, s));
+    if (!('why' in next)) return { ...s, note: `the last hop outside: from ${fmt(s.reach)} the ${gate.side} gate's spot at ${fmt(next.block)}` };
+    after.push(`after a hop to ${fmt(s.block)}: ${next.why}`);
+  }
+  return { why: `no cell of the ${gate.side} gate's spot passes from ${fmt(wc)}: ${near.why}${after.length ? `; ${after.join('; ')}` : ''}` };
+}
+
+/**
+ * The next spot outside the fence (pure: the run's spotFor, SURVEY's approach and the dry run plan it alike), from
+ * where the ward stands (`wc`), the bot standing at `o.bot`: a hop's spot toward the way's point `len` on (`rest`: the
+ * corridor from the ward; hopSpot, and at 11 after none). Within HOP_MAX + 1 of the gate's spot the last hop outside
+ * is planned to end in it, by a way the lead rules walk and the game keeps to (lastHops: a hop toward its middle that
+ * ends in it, a cell of it from here, a hop on from whose end a cell of it passes; the south gate on the Nov 28 ground:
+ * the corridor's own straight way down the bank south-west of the yard is not the game's, a drop of 3 by it, and a hop
+ * toward the spot's middle comes down the slope south of it to 1 from the spot). None of them: the hop along the
+ * corridor all the same, with why in its `note` (nearer, the next spot is asked again), else why not.
+ * (4) The hop that brings the ward within HOP_MAX + 1 is asked the same of its end (lastHops from its reach, the bot on
+ * its standing cell): where they find nothing, the hop along at the shorter aims (2 less at a time, to 11), then one
+ * toward the spot's middle, the first from whose end they do (or that ends beyond HOP_MAX + 1: the next is asked so
+ * again); none, the hop along all the same, with why in its `note`. Else a hop could end where no last hop is (on the
+ * Nov 28 ground the corridor's cells down the bank (-559, 68, 2218) to (-554, 65, 2218), every way from them by the drop
+ * of 3 at (-555, 63, 2217): a hop from (-581, 67, 2218) ended at the first of them and the next ask stalled). `wrap`:
+ * the run's spotOff (the trip's own circles), plain by default.
+ */
+export function outsideSpot(g: Ground, gate: Pick<YardGateWay, 'at' | 'side' | 'outer'>, wc: Pos, rest: readonly Pos[], o: HopOpts, len: number,
+  wrap: SpotWrap = ask => ask([])): Spot | { why: string } {
+  const m = gateSpotMid(gate), within = (p: { x: number; z: number }) => horiz(p, m) <= HOP_MAX + 1;
+  // (the hop along the corridor from a cell, toward the corridor's point `len` on from the cell of it nearest there;
+  // at `aim`, and at 11 after none; asked once)
+  const alongFrom = (from: Pos, oo: HopOpts, aim = len) => {
+    let memo: HopSpot | { why: string } | undefined;
+    return (): HopSpot | { why: string } => {
+      if (memo) return memo;
+      const r = from === wc ? rest : rest.slice(nearestIn(rest, from)), to = r[Math.min(r.length - 1, len)] ?? gate.outer;
+      for (const l of aim <= 11 ? [aim] : [aim, 11]) {
+        memo = wrap(used => hopSpot(g, from, to, { ...plusUsed(oo, used), len: l }));
+        if (!('why' in memo)) break;
+      }
+      return memo!;
+    };
   };
+  const along = alongFrom(wc, o);
+  // (within HOP_MAX + 1: the last hops from here; none, a hop on as (4) asks it, its words after theirs)
+  let here: string | undefined;
+  if (within(wc)) {
+    const r = lastHops(g, gate, wc, o, wrap, along);
+    if (!('why' in r)) return r;
+    here = r.why;
+  }
+  const a = along();
+  if ('why' in a) return here ? { why: `${here}; ${a.why}` } : a;
+  // (4) the hop on into HOP_MAX + 1 of the gate's spot (or on within it): one from whose end the last hops find it
+  const lastFrom = (s: HopSpot): string | undefined => {
+    if (!within(s.reach)) return undefined;
+    const oo = afterHop(o, s), r = lastHops(g, gate, s.reach, oo, wrap, alongFrom(s.reach, oo));
+    return 'why' in r ? r.why : undefined;
+  };
+  const noted = (n: string): Spot => ({ ...a, note: here ? `${here}: ${n}` : n });
+  const no = lastFrom(a);
+  if (no === undefined) return here ? noted(within(a.reach) ? 'on along the corridor, from whose end the last hops find it' : 'on along the corridor') : a;
+  const to = rest[Math.min(rest.length - 1, len)] ?? gate.outer, aims: number[] = [];
+  for (let l = Math.min(len, HOP_LEN) - 2; l > 11; l -= 2) aims.push(l);
+  if (len > 11) aims.push(11);
+  const asks = [...aims.map(l => () => wrap(used => hopSpot(g, wc, to, { ...plusUsed(o, used), len: l }))), () => wrap(used => hopSpot(g, wc, m, { ...plusUsed(o, used), len }))];
+  const tried = [a.block], whys = [`a hop to ${fmt(a.block)}: ${no}`];
+  for (const ask of asks) {
+    const s = ask();
+    if ('why' in s || tried.some(b => same(b, s.block))) continue;
+    tried.push(s.block);
+    const why = lastFrom(s);
+    if (why === undefined) {
+      const note = `the hop on to the ${gate.side} gate's spot: to ${fmt(s.block)}, from whose end the last hops find it (not ${fmt(a.block)}: ${no})`;
+      return { ...s, note: here ? `${here}; ${note}` : note };
+    }
+    whys.push(`a hop to ${fmt(s.block)}: ${why}`);
+  }
+  return noted(here ? 'on along the corridor' : `no hop on from ${fmt(wc)} ends where the last hops find the ${gate.side} gate's spot (${whys.join('; ')}): on along the corridor`);
+}
+
+/** How many hops SURVEY's approach plans at most (approachWhy): to within HOP_MAX + 1 of the gate's spot, the hop into it, the last hops, the spot. */
+const APPROACH_ASKS = 6;
+/**
+ * Why the trip's approach to its gate's spot does not plan through (SURVEY, once the corridor is planned; undefined
+ * when it does): the hops from the corridor's cell a hop (HOP_LEN cells) before its first within HOP_MAX + 1 of the
+ * spot's middle, planned as the run plans them (outsideSpot: the ward at each reach, the bot on each standing cell, the
+ * last lure's cell used; the bot 3 cells behind at the start), to the gate's spot in APPROACH_ASKS asks at most. PREP
+ * asks the spot only from the gate's outer cell, where the corridor ends (gateSpotWhy); a trip whose hops cannot come
+ * to it from the corridor would set out, lead its ward a village's way off and stall by the gate (the first dry trip's
+ * ground, Nov 28: from the corridor's cells down the bank south-west of the yard no last hop passes). `o`: the trip's
+ * keep-offs; the way may be walked back first (`retrace`) while the trip is not committed as the run commits it (a
+ * spot beyond RELEASE_R of the `village`, a drop deeper than RETRACE_DROP).
+ */
+export function approachWhy(g: Ground, gate: Pick<YardGateWay, 'at' | 'side' | 'outer'>, way: readonly Pos[], o: Omit<HopOpts, 'bot' | 'used' | 'now' | 'retrace'>, village: { x: number; z: number }): string | undefined {
+  if (!way.length) return undefined;
+  const m = gateSpotMid(gate), k = way.findIndex(c => horiz(c, m) <= HOP_MAX + 1), i0 = Math.max(0, (k < 0 ? way.length - 1 : k) - HOP_LEN);
+  let wc = way[i0], bot = way[Math.max(0, i0 - 3)], used: { at: Pos; t: number }[] = [], committed = horiz(wc, village) > RELEASE_R;
+  const hops: string[] = [];
+  for (let n = 0; n < APPROACH_ASKS; n++) {
+    const s = outsideSpot(g, gate, wc, way.slice(nearestIn(way, wc)), { ...o, bot, used, now: 0, retrace: !committed }, HOP_LEN);
+    if ('why' in s) return `the hops from ${fmt(way[i0])} do not come to the ${gate.side} gate's spot${hops.length ? ` (${hops.join(', ')})` : ''}: ${s.why}`;
+    if (s.final === 'gate') return undefined;
+    hops.push(`to ${fmt(s.block)}`);
+    committed ||= horiz(s.block, village) > RELEASE_R || s.drop > RETRACE_DROP + 1e-6;
+    wc = s.reach;
+    bot = s.botStand;
+    used = [{ at: { ...s.block }, t: 0 }];
+  }
+  return `the hops from ${fmt(way[i0])} do not come to the ${gate.side} gate's spot in ${APPROACH_ASKS} (${hops.join(', ')})`;
+}
+
+/** The next lure's spot from where the ward stands (hopSpot), toward the way's point `len` on; the gate's spot as the last hop outside (outsideSpot), S_out from the post as the last inside. */
+async function spotFor(ctx: GoalContext, plan: Plan, t: Trip, wc: Pos, rest: Pos[], inside: boolean, len: number, me: Pos, now: number, lock: Lock | undefined, ring?: Area, so: { side?: boolean } = {}): Promise<Spot | { why: string }> {
+  const kept: { at: Pos; t: number }[] = [];
+  const o = await hopOpts(ctx, plan, t, me, now, inside, ring);
+  const wrap = <S extends HopSpot | { why: string }>(ask: SpotAsk<S>): S => spotOff(plan, () => ask(kept), kept, now);
   // (UNWEDGE's spot toward the ward's other side: neither the gate's spot nor S_out, a hop spot toward that point alone)
   if (so.side) {
-    const s = spotOff(plan, () => hopSpot(plan.ground, wc, rest[0], { ...o, len, used: [...plan.used, ...kept] }), kept, now);
+    const s = wrap(used => hopSpot(plan.ground, wc, rest[0], { ...o, len, used: [...plan.used, ...used] }));
     return 'why' in s ? { why: `no cell for a lure on the other side of the ward at ${fmt(wc)}: ${s.why}` } : s;
   }
-  if (!inside) {
-    const m = gateSpotMid(t.gate), dm = horiz(wc, m);
-    if (dm <= HOP_MAX + 1) {
-      if (dm >= HOP_MIN + 1) {
-        const s = spotOff(plan, () => hopSpot(plan.ground, wc, m, { ...o, len: Math.round(dm), used: [...plan.used, ...kept] }), kept, now);
-        if (!('why' in s) && inGateSpot(t.gate, s.block)) return { ...s, final: 'gate' };
-      }
-      // (it stands by the gate's spot already: a cell of it with a short way, no hop's least progress asked)
-      const [dx, dz] = SIDE_STEP[t.gate.side], cells: Pos[] = [];
-      for (let n = 3; n <= 6; n++) for (const a of [1, -1, 2, -2]) cells.push({ x: t.gate.at.x + n * dx - a * dz, y: t.gate.at.y, z: t.gate.at.z + n * dz + a * dx });
-      const near = nearSpot(plan, ctx.world, wc, cells.sort((p, q) => horiz(p, wc) - horiz(q, wc)), me, now);
-      if (near) return { ...near, final: 'gate' };
-    }
-  } else if (lock && horiz(wc, lock.sOut) <= YARD_HOP + 4) {
+  if (!inside) return outsideSpot(plan.ground, t.gate, wc, rest, o, len, wrap);
+  if (lock && horiz(wc, lock.sOut) <= YARD_HOP + 4) {
     const way = pathFor(plan.ground, wc, lock.sOut, 'lead', { yard: yardGround(ctx.world), limits: false });
     if (way.ok) return { block: lock.sOut, reach: way.cells[way.cells.length - 1] ?? wc, botStand: lock.post, path: way.cells, drop: way.drop, final: 'sout' };
   }
-  const to = rest[Math.min(rest.length - 1, len)] ?? (inside ? lock?.sOut : t.gate.outer)!;
+  const to = rest[Math.min(rest.length - 1, len)] ?? lock?.sOut;
+  if (!to) return { why: 'no lock stands' };
   for (const l of [len, 11]) {
-    const s = spotOff(plan, () => hopSpot(plan.ground, wc, to, { ...o, len: l, used: [...plan.used, ...kept] }), kept, now);
+    const s = wrap(used => hopSpot(plan.ground, wc, to, { ...o, len: l, used: [...plan.used, ...used] }));
     if (!('why' in s)) return s;
     if (l === 11) return { why: s.why };
   }
@@ -1730,7 +1944,7 @@ async function hops(ctx: GoalContext, clk: LureClock, plan: Plan, inside: boolea
     // (the bot stands a hop's length off by the lure the ward could not reach, beyond its walk to the near cells), a hop
     // spot toward that side, as far as 11)
     const S: Spot | { why: string } = wedged
-      ? sideSpot(plan, world, t, wc, wedged.near, look.me, clk.now(), lock, ring) ?? await spotFor(ctx, plan, t, wc, [wedged.far], inside, 11, look.me, clk.now(), lock, ring, { side: true })
+      ? (await sideSpot(ctx, plan, t, wc, wedged.near, look.me, clk.now(), inside, lock, ring)) ?? await spotFor(ctx, plan, t, wc, [wedged.far], inside, 11, look.me, clk.now(), lock, ring, { side: true })
       : await spotFor(ctx, plan, t, wc, rest, inside, aim, look.me, clk.now(), lock, ring);
     if (L) plan.ground.set(L.at.x, L.at.y, L.at.z, LURE);
     len = undefined;
@@ -1745,6 +1959,7 @@ async function hops(ctx: GoalContext, clk: LureClock, plan: Plan, inside: boolea
       }
       return stopNot(ctx, clk, plan, t, `stalled: ${S.why}`);
     }
+    if (S.note) say(ctx, S.note);
     // committed (4.4 rule 3): beyond 96 of its village (inside Manhattan 100 it walks straight back to its bell), or below a step it cannot climb back
     if (!t.committed && !inside) {
       const village = plan.site ?? w.from.at;
@@ -2433,6 +2648,14 @@ async function survey(ctx: GoalContext, clk: LureClock, plan: Plan, t: Trip, sit
   // the clock from where the bot stands: no first lure that cannot be in the lock by 8700 ("looked only")
   const late = startLate(look.tod, needHere(plan, t));
   if (late) { noteSite(world, t, 'late', late, clk.now()); return { end: endBefore(ctx, clk, `looked only at the village: ${late}`) }; }
+  // the approach to the gate's spot, planned as the run plans its hops (PREP asked the spot from the outer cell alone):
+  // none, and the trip would lead its ward home to stall by the gate
+  const approach = approachWhy(plan.ground, t.gate, c.cells, opts, plan.site ?? site);
+  if (approach) {
+    noteSite(world, t, 'no way', approach, clk.now());
+    ctx.dump?.('fetch-way', { site: { x: site.x, y: site.y, z: site.z, area: site.area }, from, gate: t.gate, why: approach, way: c.cells, ground: plan.ground.dump() });
+    return { end: endBefore(ctx, clk, `no villager's way home from ${fmt(site)}: ${approach}`) };
+  }
   // the village's marks (any kind) the first lure keeps 3 off
   const m = await ctx.call<{ at?: Pos[] }>('foreign.marks', { x1: a.x1, z1: a.z1, x2: a.x2, z2: a.z2, match: '.*', max: 512 }).catch(() => undefined);
   plan.marks = Array.isArray(m?.at) ? m.at.map(cell) : [];
@@ -2585,22 +2808,30 @@ async function firstLure(ctx: GoalContext, clk: LureClock, plan: Plan, t: Trip, 
 
 /**
  * A dry run (rollout step 3, B14): everything planned, logged and dumped, nothing placed or dug: the candidates, the
- * corridor, the first lure's spot, each hop's spot along the corridor (the ward put where the last spot's reach is),
- * the gate, the yard's way; the walk out's seconds and the corridor's cells kept on the site for the first real dawn.
+ * corridor, the first lure's spot, each hop's spot as the run plans it (outsideSpot: along the corridor, and the last
+ * hops outside to the gate's spot; the ward put where the last spot's reach is, the bot on its standing cell), the
+ * gate, the yard's way; the walk out's seconds and the corridor's cells kept on the site for the first real dawn. (The
+ * first dry trip, Nov 28, planned its hops only to within HOP_MAX of the gate: the gate's spot was never asked.)
  */
 async function dryRun(ctx: GoalContext, clk: LureClock, plan: Plan, t: Trip, site: VillageSite, candidates: Looked[]): Promise<WorkResult> {
   const world = ctx.world, me = await here(ctx), lines: string[] = [];
-  const o = { bot: cell(me), ...(plan.home ? { home: plan.home } : {}), zones: plan.zones, sites: plan.sites, avoid: t.avoid, lifted: liftedFor(world, plan, t), retrace: true, yard: yardGround(world), hall: await hallFor(ctx) };
+  const hall = await hallFor(ctx);
+  const o: HopOpts = { bot: cell(me), ...(plan.home ? { home: plan.home } : {}), zones: plan.zones, sites: plan.sites, avoid: t.avoid, lifted: liftedFor(world, plan, t), retrace: true, yard: yardGround(world), ...(hall ? { hall } : {}) };
   const first = firstSpot(plan.ground, candidates.map(c => cell(c.position!)), plan.way?.[0] ?? t.gate.outer, { ...o, marks: plan.marks ?? [] });
   lines.push('why' in first ? `first lure: ${first.why}` : `first lure at ${fmt(first.block)}`);
-  let at = 'why' in first ? undefined : first.reach, n = 0;
-  while (at && n < 20 && horiz(at, t.gate.outer) > HOP_MAX) {
+  let at = 'why' in first ? undefined : first.reach, n = 0, gateSpot = false;
+  let last = 'why' in first ? undefined : { block: first.block, bot: first.botStand };
+  while (at && last && n < 24) {
     const rest = plan.way!.slice(plan.way!.reduce((b, c, i) => (horiz(c, at!) < horiz(plan.way![b], at!) ? i : b), 0));
-    const s = hopSpot(plan.ground, at, rest[Math.min(rest.length - 1, HOP_LEN)], { ...o, bot: at });
+    const s = outsideSpot(plan.ground, t.gate, at, rest, { ...o, bot: last.bot, used: [{ at: last.block, t: 0 }], now: 0 }, HOP_LEN);
     if ('why' in s) { lines.push(`hop ${n + 1}: ${s.why}`); break; }
-    lines.push(`hop ${++n}: ${fmt(at)} -> ${fmt(s.block)}`);
+    n++;
+    lines.push(`hop ${n}${s.final === 'gate' ? `, the ${t.gate.side} gate's spot` : ''}: ${fmt(at)} -> ${fmt(s.block)}${s.note ? ` (${s.note})` : ''}`);
+    if (s.final === 'gate') { gateSpot = true; break; }
     at = s.reach;
+    last = { block: s.block, bot: s.botStand };
   }
+  if (at && !gateSpot) lines.push(`the ${t.gate.side} gate's spot not reached by the plan`);
   const lock = lockOf(world);
   if (lock) {
     // (on the yard as the run read it at home as it set out: from the village its chunks are out of the client's reach)
