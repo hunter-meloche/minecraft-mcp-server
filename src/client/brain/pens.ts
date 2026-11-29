@@ -523,8 +523,9 @@ const BERTHS: [number, number][] = [[3, 6], [3, 5], [3, 4], [3, 3], [2, 4], [2, 
  * straight at the pen's south gate went round the pen close by, the cow drawn after it against the pen's north fence,
  * and it stood there, 2 off the bot inside, across the fence ("at the gate it would not come in"). No ring fits: that
  * cell straight, as before. Cells at the gate's height. `open`: what a look round the pen found a body can walk
- * through (openRound): a ring, or the gate's line in from it, through a build world memory does not know is not
- * tried (live, the sheep pen's every ring went through the cottage, 2 from its gate).
+ * through (openRound): a ring whose way round to the gate's line, or the gate's line in from it, goes through a build
+ * world memory does not know is not tried (live, the sheep pen's every ring went through the cottage, 2 from its
+ * gate); one with such a build only on the part of it the walk does not take is (the library by the cow pen).
  */
 export function penWay(world: WorldMemory, p: Pen, way: Way, from: Cell, open: (c: Cell) => boolean = () => true): Pos[] {
   const y = way.gate.y;
@@ -536,7 +537,11 @@ export function penWay(world: WorldMemory, p: Pen, way: Way, from: Cell, open: (
     const ring: Cell[] = [];
     for (let x = X0; x <= X1; x++) ring.push({ x, z: Z0 }, { x, z: Z1 });
     for (let z = Z0 + 1; z < Z1; z++) ring.push({ x: X0, z }, { x: X1, z });
-    if (!ring.every(c => ok(c) && (!world.yard || inFence(world, c)) && open(c))) continue;
+    // (what the look round the pen saw is asked only of the cells the walk goes by, below: live on Nov 29 the library's
+    // corner on the far side of the ring 5 and 6 out, west of the gate's line, shut those rings to every walk, the
+    // walks from the east that never go there too, and on the ring 3 out the cow 2 behind came no further along it
+    // than a block or two east of the gate's line, "it would not come round to the gate", 97 leads in a day)
+    if (!ring.every(c => ok(c) && (!world.yard || inFence(world, c)))) continue;
     if (!Array.from({ length: g - 1 }, (_, i) => outOf(way, i + 2)).every(open)) continue;
     // where along the ring a cell of it is, clockwise from its north-west corner
     const W = X1 - X0, H = Z1 - Z0, P = 2 * (W + H);
@@ -554,7 +559,7 @@ export function penWay(world: WorldMemory, p: Pen, way: Way, from: Cell, open: (
     // standing by one, the nearest it keeps out of them: from the yard's south gate the nearest, the corner behind the
     // storage house, lay through the house, its door and all, the cow on the lead)
     for (const near of [builtAt(world, 1), builtAt(world)]) {
-      const to = lineClear(from, mid(onto), near) ? onto : ring.filter(c => lineClear(from, mid(c), near)).sort((c, d) => horiz(from, mid(c)) - horiz(from, mid(d)))[0];
+      const to = open(onto) && lineClear(from, mid(onto), near) ? onto : ring.filter(c => open(c) && lineClear(from, mid(c), near)).sort((c, d) => horiz(from, mid(c)) - horiz(from, mid(d)))[0];
       if (to) { onto = to; break; }
     }
     const line = outOf(way, g);
@@ -562,6 +567,8 @@ export function penWay(world: WorldMemory, p: Pen, way: Way, from: Cell, open: (
     const back = (P - cw) % P;
     const off = (c: Cell) => (cw <= back ? (((along(c) - along(onto)) % P) + P) % P : (((along(onto) - along(c)) % P) + P) % P);
     const past = corners.filter(c => off(c) > 0 && off(c) < Math.min(cw, back)).sort((c, d) => off(c) - off(d));
+    // (every cell of the ring from onto it round to the gate's line, the shorter way, open to the look)
+    if (!open(onto) || !ring.every(c => off(c) > Math.min(cw, back) || open(c))) continue;
     const pts = [onto, ...past, line, two].filter((c, i, all) => i === 0 || c.x !== all[i - 1].x || c.z !== all[i - 1].z);
     return pts.map(c => ({ x: c.x, y, z: c.z }));
   }

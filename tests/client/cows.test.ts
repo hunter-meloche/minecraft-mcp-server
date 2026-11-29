@@ -1344,21 +1344,47 @@ test('a build world memory does not know 2 out from the pen\'s gate (the cottage
   t.deepEqual(cells(penWay(world, sp, way, { x: -548.5, z: 2190.5 }, c => !wall(c))), ['-539,2194']);
 });
 
-test('the look round the pen: a block world memory does not know on the ring has the walk take the next berth in; a patch of pink petals there does not', async (t) => {
-  const stops = async (block: string) => {
+test('a build world memory does not know on the far side of the ring (the library by the cow pen): the walk the other way keeps its berth, the gate\'s side 5 out; one that would go by it takes the next berth in', (t) => {
+  // live on Nov 29 the library's north wall stood 4 out from the gate west of its line (x -563..-556, z 2175..2180),
+  // a sign on the gate's line 6 out: every ring but the one 3 out was shut, and on that one the cow led in from the
+  // east stayed in its row a block or two east of the gate's line, "it would not come round to the gate", 97 times
+  const world = liveWorld();
+  const p = { x1: PEN.x, z1: PEN.z, x2: PEN.x + PEN.width - 1, z2: PEN.z + PEN.length - 1, kind: 'cow' as const };
+  const way = { gate: GATE, side: 'south' as const, outside: { ...GATE, z: GATE.z + 1 }, inside: { ...GATE, z: GATE.z - 2 }, deep: { ...GATE, z: GATE.z - 5 } };
+  const library = (c: { x: number; z: number }) => (c.x >= -563 && c.x <= -556 && c.z >= 2175 && c.z <= 2180) || (c.x === -555 && c.z === 2177);
+  const open = (c: { x: number; z: number }) => !library(c);
+  const cells = (pts: Pos[]) => pts.map(q => `${q.x},${q.z}`);
+  // from the east: down the east side 3 out, along the south side 5 out, and 3 in along the gate's line
+  t.deepEqual(cells(penWay(world, p, way, { x: -540.5, z: 2174.5 }, open)), ['-549,2174', '-549,2176', '-555,2176', '-555,2173']);
+  t.deepEqual(cells(penWay(world, p, way, { x: -548.5, z: 2121.5 }, open)), ['-549,2162', '-549,2176', '-555,2176', '-555,2173']);
+  // from the west gate, round the south side through the library: the ring 3 out, north of its wall, as before
+  t.deepEqual(cells(penWay(world, p, way, { x: -562.5, z: 2183.5 }, open)), ['-561,2174', '-555,2174', '-555,2173']);
+  // no walk the berth's way takes goes into the library
+  for (const from of [{ x: -540.5, z: 2174.5 }, { x: -562.5, z: 2183.5 }, { x: -556.5, z: 2163.5 }]) {
+    const pts = penWay(world, p, way, from, open);
+    t.false(pts.some(library), cells(pts).join(' '));
+  }
+});
+
+test('the look round the pen: a block world memory does not know on the way round has the walk take the next berth in; a patch of pink petals there does not, nor a block on the ring\'s other side', async (t) => {
+  const stops = async (block: string, at = '-552,63,2177') => {
     const world = liveWorld();
     const herd = [cow(7, -503, 2183)];
-    const pa = new Pasture(herd, world, KIT, { solid: { '-549,63,2170': block } });
+    const pa = new Pasture(herd, world, KIT, { solid: { [at]: block } });
     t.deepEqual(await fetchForPens(pa.ctx(world), 'east', { now: () => T0 }), { gain: 1, text: 'cow: on the lead from 47 out; led in' });
     t.true(penned(herd[0]), `${block}: ${JSON.stringify(herd[0].position)}`);
     return pa.log.slice(pa.log.indexOf('entity.use #7 lead'), pa.log.indexOf('entity.use #7')).filter(l => l.startsWith('goto')).map(l => l.split(' ').at(-1));
   };
-  // (on the ring 3 out, down the pen's east side: x -549)
-  t.true((await stops('pink_petals')).includes('-549,2177'));
-  // a block there: the ring 2 out, its gate's side 4 out
+  // (in by the east gate, onto the ring 6 out on the gate's side at its south-east corner, along it to the gate's line)
+  const petals = await stops('pink_petals');
+  t.true(petals.includes('-549,2177') && petals.includes('-555,2177'), petals.join(' '));
+  // a block on that row: the ring 5 out on the gate's side
   const round = await stops('cobblestone');
-  t.false(round.some(c => c!.startsWith('-549,')), round.join(' '));
-  t.true(round.includes('-553,2175') && round.includes('-555,2175'), round.join(' '));
+  t.false(round.includes('-555,2177') || round.includes('-552,2177'), round.join(' '));
+  t.true(round.includes('-555,2176'), round.join(' '));
+  // a block on the pen's east side, which the walk from the east gate does not go by: the ring 6 out all the same
+  const aside = await stops('cobblestone', '-549,63,2170');
+  t.true(aside.includes('-549,2177') && aside.includes('-555,2177'), aside.join(' '));
 });
 
 test('the walk to the pen with a wall 2 out from its gate that world memory does not know: to the cell outside the gate, and in, as before, on the lead and on the food; no walk into the wall', async (t) => {
