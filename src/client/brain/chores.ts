@@ -594,10 +594,15 @@ export async function putAway(ctx: GoalContext, s: Snapshot, keep: StashOptions)
       return { x: Math.round(home.x + dx / len * 14), y: home.y, z: Math.round(home.z + dz / len * 14) };
     })()];
     // the least walked side first, the next if it can't get there (the east spot was in a stone hill, and the stash
-    // failed there every time, storing nothing and dropping nothing, all day)
+    // failed there every time, storing nothing and dropping nothing, all day). One it did not get to is passed over
+    // for a day (DUMP_MISS_MS), while another is left to try
+    const unreached = (world.dumpMissed ??= {});
+    const spotKey = (d: { x: number; z: number }) => `${d.x},${d.z}`;
+    for (const [key, at] of Object.entries(unreached)) if (s.now - at >= DUMP_MISS_MS) delete unreached[key];
+    const open = dumps.filter(d => unreached[spotKey(d)] === undefined);
     let there = false;
     let dumpAt: { x: number; y: number; z: number } | undefined;
-    for (const dump of dumps) {
+    for (const dump of open.length ? open : dumps) {
       if (ctx.signal.aborted) break;
       // (the spot is outside the fence: out by the gate on the way to it, not over the fence: yardgates.ts)
       await leaveYard(ctx, dump);
@@ -609,7 +614,8 @@ export async function putAway(ctx: GoalContext, s: Snapshot, keep: StashOptions)
         const me = (await ctx.status()).position;
         there = !!me && (!yard || outsideBy(yard, me) >= 4);
       }
-      if (there) { dumpAt = dump; break; }
+      if (there) { delete unreached[spotKey(dump)]; dumpAt = dump; break; }
+      if (!ctx.signal.aborted) unreached[spotKey(dump)] = s.now;
     }
     if (there) {
       // thrown away from the fence, where it lands out of the bot's reach (dumpAim; with no yard, the bridge throws
@@ -1491,6 +1497,15 @@ const BAND_PER_DAY = 8;
 const PATH_PER_DAY = 6;
 /** The band outside the fence: 2 to 12 blocks out. */
 const BAND = { from: 2, to: 12 };
+
+/**
+ * How long a dump spot the stash's walk did not get to is passed over (putAway). Once the yard grew north (Nov 27, z
+ * 2103), the least walked spot was the north one, 88 from home and in a hill (the ground 5 up): every stash walked out
+ * by the north gate, did not get there, and walked on round the fence to the next spot. Out by the north gate 89, 59
+ * and 42 times a day on Nov 27 to 29, in by it never, the stash 76 s against 55 before, and a Nether trip's
+ * room-making ate the evening it set out in (`not setting out: ... home by dusk`, five tries in an hour on Nov 29).
+ */
+export const DUMP_MISS_MS = 24 * 60 * MINUTE;
 
 /** Where to throw junk: 8 out from the middle of the yard's least walked side (heat summed within 6 of each spot). */
 export function dumpSpot(yard: { x1: number; z1: number; x2: number; z2: number; y: number }, heat?: HeatMap): { x: number; y: number; z: number } {

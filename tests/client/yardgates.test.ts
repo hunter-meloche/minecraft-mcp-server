@@ -245,6 +245,45 @@ test('out of the yard by a gate: toward a place, by the gate on its way; along a
   t.regex(shut.me.said.at(-1)!, /: on by Baritone's own way$/);
 });
 
+test('a dump spot the stash did not get to is passed over for a day: the north spot in a hill took every stash round the fence (Nov 27 to 29)', async (t) => {
+  const { DUMP_MISS_MS } = await import('../../src/client/brain/chores.js');
+  const items = (): InventoryItem[] => [0, 1, 2].map(slot => ({ slot, name: 'dirt', count: 64 }));
+  const world = liveWorld();
+  // the north spot, (-549, 2111) here (the first with no heat map): the walk to it gets nowhere, and the bot stays at
+  // the north gate's outer cell, 2 out
+  const hill = (b: ReturnType<typeof bot>) => {
+    const act = b.ctx.act;
+    b.ctx.act = async (tool, a = {}) => (tool === 'move-to-position' && a.z === 2111 ? (b.me.acts.push(tool), Promise.reject(new Error('Could not reach'))) : act(tool, a));
+  };
+  const first = bot({ ...HOME }, { world, items: items() });
+  hill(first);
+  await putAway(first.ctx, first.ctx.s, stashKeep(world, 'trip'));
+  // out by the north gate, the spot missed, on to the south one, the junk thrown there
+  t.deepEqual(first.me.acts, ['move-to-position', 'move-to-position', 'drop-item', 'go-home']);
+  t.deepEqual(first.me.throws, ['dirt from (-549, 63, 2223) toward (-549, 64, 2231)']);
+  t.deepEqual(world.dumpMissed, { '-549,2111': first.ctx.s.now });
+  // the next stash goes straight to the south spot: out by the south gate, never the north one
+  const next = bot({ ...HOME }, { world, items: items() });
+  hill(next);
+  await putAway(next.ctx, next.ctx.s, stashKeep(world, 'trip'));
+  t.deepEqual(next.me.acts, ['move-to-position', 'drop-item', 'go-home']);
+  t.false(next.me.said.some(l => /by its north gate/.test(l)), next.me.said.join('\n'));
+  t.deepEqual(next.me.throws, ['dirt from (-549, 63, 2223) toward (-549, 64, 2231)']);
+  // a day on, the north spot is tried again (and, still out of reach, marked again)
+  const later = bot({ ...HOME }, { world, items: items() });
+  later.ctx.s.now += DUMP_MISS_MS;
+  hill(later);
+  await putAway(later.ctx, later.ctx.s, stashKeep(world, 'trip'));
+  t.is(later.me.acts.filter(a => a === 'move-to-position').length, 2);
+  t.deepEqual(world.dumpMissed, { '-549,2111': later.ctx.s.now });
+  // every spot missed: all are tried again, as before
+  world.dumpMissed = { '-549,2111': T0, '-549,2223': T0, '-573,2167': T0, '-525,2167': T0 };
+  const all = bot({ ...HOME }, { world, items: items() });
+  await putAway(all.ctx, all.ctx.s, stashKeep(world, 'trip'));
+  t.deepEqual(all.me.throws, ['dirt from (-549, 63, 2111) toward (-549, 64, 2103)']);
+  t.false('-549,2111' in world.dumpMissed);
+});
+
 test('the walks that leave the yard go out by a gate: the deep trip to its mine start, the surface rung\'s and the stock trip\'s miner, the wood trip along each side and home between, a stand of wild cane, the junk to its dump, a gift to the community chest', async (t) => {
   // the deep trip's walk to the mine start east of the yard (it stops short there: the trip is untried, and ends)
   const deep = bot({ ...HOME }, { world: liveWorld({ zones: { 'fence:gate': Object.values(GATES).map(g => ({ ...g })), mine: [{ x: -493, y: 63, z: 2183 }] } }), shut: p => p.x === -493 });
