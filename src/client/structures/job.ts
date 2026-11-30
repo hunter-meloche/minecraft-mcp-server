@@ -175,7 +175,7 @@ async function terraslice(
     const k = key(v.at(i));
     if (!keep.has(k) && !managed.has(k)) standing.add(k);
   });
-  const path = slice(v, changes.filter(x => !given.has(key(x.at))), floorOf(from), { scaffold: [...standing].map(parseKey), avoid: job.avoid ?? [] });
+  const path = slice(v, changes.filter(x => !given.has(key(x.at))), floorOf(from), { scaffold: [...standing].map(parseKey), avoid: job.avoid ?? [], keepOut: [...given] });
   job.total ??= path.stats.place + path.stats.dig + path.stats.work + path.stats.sign;
   if (!path.stations.length) {
     // nothing more it can do: the safety net for stray scaffold, then done (what's left reported)

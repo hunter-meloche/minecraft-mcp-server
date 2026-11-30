@@ -96,12 +96,19 @@ export interface SliceOptions {
   budgetMs?: number;
   /** spots ("x,y,z") Baritone couldn't walk to before: never stations (the model and Baritone disagree there) */
   avoid?: string[];
+  /**
+   * cells ("x,y,z") no scaffold goes in: the job's cells given up on (placed and failed twice). Out of the design's
+   * changes they were free cells, and a support planned there failed as the cell had: live on Nov 30 the market's
+   * corner floor (-563, 62, 2105) went in the post's support over and over ("not placed" 8 times), that failure came
+   * first at its station each load, so the post over it never counted a miss of its own, and the job spun (LOOP)
+   */
+  keepOut?: string[];
   /** told what the tour does and gives up on, as it goes (for tuning) */
   trace?: (msg: string) => void;
 }
 
 const DEFAULTS: Required<SliceOptions> = {
-  reach: REACH, band: Infinity, overhead: 1.5, candidates: 8, scaffoldItem: 'cobblestone', maxClimb: 12, freeSlots: 20, scaffold: [], avoid: [], budgetMs: 30_000, trace: () => undefined
+  reach: REACH, band: Infinity, overhead: 1.5, candidates: 8, scaffoldItem: 'cobblestone', maxClimb: 12, freeSlots: 20, scaffold: [], avoid: [], keepOut: [], budgetMs: 30_000, trace: () => undefined
 };
 
 /** Seconds per action, for the estimate. */
@@ -210,6 +217,7 @@ class Tour {
   constructor(private readonly run: Run, initial: Task[], private readonly object: number, private readonly area: Box) {
     const digAt = new Map<string, number[]>();
     for (const k of run.opts.avoid) { const [x, y, z] = k.split(',').map(Number); const i = run.v.index({ x, y, z }); if (i >= 0) this.avoid.add(i); }
+    for (const k of run.opts.keepOut) this.reserved.add(k);
     initial.forEach(t => this.add(t));
     this.tasks.forEach((t, i) => {
       // scaffold left standing from before: its removal, as for scaffold put up in this plan

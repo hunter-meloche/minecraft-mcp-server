@@ -287,3 +287,20 @@ test('slice: a fence missing from a railed lookout ten up: it climbs (the railed
   t.true(path.stations.some(s => s.actions.some(a => a.op === 'pillar')), 'it climbs');
   t.is(path.stats.scaffoldLeft, 0);
 });
+
+test('slice: a cell the job gave up on takes no scaffold either: the post over it goes up some other way (or fails on its own count), not on a support planned to fail there each load (the market, Nov 30)', t => {
+  // the floor cell dug out and given up on (out of the changes), a post wanted over it with nothing at its sides
+  const world = flat(BOX);
+  const v = new Voxels(BOX, world);
+  const hole = { x: 0, y: 63, z: 0 };
+  world[v.index(hole)] = 'air';
+  const holed = new Voxels(BOX, world);
+  const changes = changesFor(holed, [{ at: { x: 0, y: 64, z: 0 }, want: 'oak_log[axis=y]' }]);
+  const at = (path: ReturnType<typeof slice>) => path.stations.flatMap(s => s.actions).filter(a => a.at.x === 0 && a.at.y === 63 && a.at.z === 0);
+  // without the cell kept out: a support goes in the given-up cell (this is what failed 8 times live)
+  t.true(at(slice(holed, changes, { x: -4, y: 64, z: -4 })).some(a => a.op === 'place'));
+  const path = slice(holed, changes, { x: -4, y: 64, z: -4 }, { keepOut: ['0,63,0'] });
+  t.deepEqual(at(path), []);
+  t.deepEqual(replay(holed, path).problems, []);
+  t.true(path.stations.flatMap(s => s.actions).some(a => a.op === 'place' && a.at.y === 64 && a.at.x === 0 && a.at.z === 0 && a.ref !== 'down'));
+});
