@@ -27,6 +27,7 @@ import type { Box } from '../survey.js';
 import { roundDue, roundFrom, toRound } from './work.js';
 import { goHome, walkHome } from './homeward.js';
 import { holdHarmless, isHazard } from './fluidpick.js';
+import { keepPlot } from './farming.js';
 import { EXPLORE_MIN, exploreReach, leaveYard } from './yardgates.js';
 // (cast.ts reaches this file through deep.ts and pockets.ts: its list is read inside castingAhead only)
 import { OBSIDIAN_MILESTONES } from './cast.js';
@@ -1717,8 +1718,19 @@ export async function farmAll(ctx: GoalContext, seed?: string): Promise<{ ok: bo
   if (loose.length) spots.push({ at: farmCentre({ ...ctx.world, landmarks: { ...ctx.world.landmarks, farmland: loose } })!, range: 12 });
   const out: string[] = [];
   let ok = true;
-  for (const sp of spots) {
+  for (const [i, sp] of spots.entries()) {
     if (ctx.signal.aborted) break;
+    // a plot kept up first (farming.ts keepPlot: its water, the cells gone back to ground tilled), and seeds enough
+    // carried for what was tilled: Baritone sows only what the hotbar holds
+    const kept = i < plots.length ? await keepPlot(ctx, plots[i]).catch((e: Error) => `the plot's upkeep failed: ${e.message.slice(0, 80)}`) : undefined;
+    if (kept) {
+      ctx.progress(kept);
+      out.push(kept);
+      const tilled = Number(/tilled (\d+)/.exec(kept)?.[1] ?? 0);
+      const sowing = seed ?? 'wheat_seeds';
+      const carried = ctx.s.counts.get(sowing) ?? 0;
+      if (tilled > carried) await takeFromChests(ctx, sowing, tilled - carried).catch(() => 0);
+    }
     // short of the spot but near it will do: the farm works around wherever the bot ends up
     await ctx.act('move-to-position', { ...sp.at, range: 3, timeoutMs: 90_000 }).catch(() => undefined);
     const r = await ctx.act('farm', { range: sp.range, timeoutMs: 180_000, ...(seed ? { seed } : {}) });

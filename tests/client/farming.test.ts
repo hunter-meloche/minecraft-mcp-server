@@ -198,3 +198,76 @@ test('the plot\'s pour that took: the emptied bucket is not left in hand either 
   t.deepEqual(did, ['select diamond_sword', 'level-area with diamond_sword', 'use-item-on-block with diamond_sword', 'select diamond_sword']);
   t.is(held, 'diamond_sword');
 });
+
+// ------------------------------------------------------------------------------------------------ the plot kept up
+
+/** plot1 as it stood on Nov 30: cobblestone where the water was, farmland with wheat in some cells, grass in the rest. */
+function wornPlot(): { ground: string[]; above: string[] } {
+  const ground: string[] = [], above: string[] = [];
+  for (let i = 0; i < 81; i++) {
+    const farmed = i % 3 === 0;
+    ground.push(farmed ? 'minecraft:farmland[moisture=0]' : 'minecraft:grass_block[snowy=false]');
+    above.push(farmed ? 'minecraft:wheat[age=3]' : 'minecraft:air');
+  }
+  ground[40] = 'minecraft:cobblestone';
+  above[41] = 'minecraft:torch';
+  return { ground, above };
+}
+
+test('plot upkeep: the water gone from the middle and the grass cells with air over them are what it needs (Nov 30: 27 farmland of 80)', async (t) => {
+  const { plotUpkeep } = await import('../../src/client/brain/farming.js');
+  const { ground, above } = wornPlot();
+  const need = plotUpkeep({ x: -545, y: 62, z: 2161 }, ground, above);
+  t.true(need.water);
+  // 81 cells, every third farmed (27), the middle (cobblestone) out, one grass cell under a torch out
+  t.is(need.till.length, 81 - 27 - 1 - 1);
+  t.false(need.till.some(c => c.x === -541 && c.z === 2165));
+  t.false(need.till.some(c => c.x === -540 && c.z === 2165));
+  t.deepEqual(need.till[0], { x: -544, y: 62, z: 2161 });
+  // a whole plot: nothing to do
+  const whole = plotUpkeep({ x: 0, y: 64, z: 0 }, Array.from({ length: 81 }, (_, i) => i === 40 ? 'minecraft:water[level=0]' : 'minecraft:farmland[moisture=7]'), new Array(81).fill('minecraft:wheat[age=7]'));
+  t.deepEqual(whole, { water: false, till: [] });
+});
+
+test('plot upkeep: the round pours the water back with the bucket carried (the middle dug out first) and tills the grass; a failed pour waits its retry', async (t) => {
+  const { keepPlot, PLOT_WATER_RETRY_MS } = await import('../../src/client/brain/farming.js');
+  const { ground, above } = wornPlot();
+  const mid = { x: -541, y: 62, z: 2165 };
+  let pockets: { name: string; count: number; slot: number }[] = [{ name: 'diamond_hoe', count: 1, slot: 29 }, { name: 'water_bucket', count: 1, slot: 30 }];
+  let pours = true;
+  const acts: string[] = [];
+  const world = { landmarks: { chests: [{ x: -551, y: 63, z: 2181 }], farmland: [] as never[], foundAt: 5 }, leash: 96, chestItems: {} };
+  const ctx = {
+    s: { now: 1_000_000, items: pockets, counts: new Map() }, world, signal: new AbortController().signal, progress: () => undefined,
+    call: async (tool: string, a: Record<string, number>) => {
+      if (tool === 'world.region') {
+        if (a.width === 1) return { blocks: [ground[40]] };
+        return { blocks: a.y === 62 ? ground : above };
+      }
+      if (tool === 'inventory') return { items: pockets, held: null };
+      return {};
+    },
+    act: async (tool: string, a: Record<string, unknown>) => {
+      acts.push(`${tool} ${a.x},${a.y},${a.z}${a.item ? ` ${String(a.item)}` : ''}`);
+      if (tool === 'dig-block') ground[40] = 'minecraft:air';
+      if (tool === 'use-item-on-block' && a.item === 'water_bucket' && pours) ground[40] = 'minecraft:water[level=0]';
+      return { ok: true, text: a.item === 'diamond_hoe' ? 'grass_block -> farmland' : 'done' };
+    }
+  };
+  const said = await keepPlot(ctx as never, { x: -545, y: 62, z: 2161, width: 9, length: 9 });
+  t.true(acts.includes(`dig-block ${mid.x},${mid.y},${mid.z}`), acts.slice(0, 5).join(' | '));
+  t.true(acts.includes(`use-item-on-block ${mid.x},${mid.y - 1},${mid.z} water_bucket`));
+  t.is(acts.filter(x => x.endsWith('diamond_hoe')).length, 52);
+  t.regex(said ?? '', /water back.*tilled 52 of 52/);
+  t.is(world.landmarks.foundAt, 0);
+  // the water lost again and the pour not taking: tried once, then left until the retry is up
+  ground[40] = 'minecraft:cobblestone';
+  pours = false;
+  acts.length = 0;
+  await keepPlot(ctx as never, { x: -545, y: 62, z: 2161 });
+  t.true(acts.some(x => x.includes('water_bucket')));
+  acts.length = 0;
+  const again = await keepPlot({ ...ctx, s: { ...ctx.s, now: 1_000_000 + PLOT_WATER_RETRY_MS - 1 } } as never, { x: -545, y: 62, z: 2161 });
+  t.false(acts.some(x => x.includes('water_bucket') || x.startsWith('dig-block')));
+  t.regex(again ?? '', /tilled/);
+});

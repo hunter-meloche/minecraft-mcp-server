@@ -165,6 +165,71 @@ export const sowStep: Step = {
   }
 };
 
+/** Ground a hoe turns to farmland (with air over it). */
+const TILLABLE = /^(grass_block|dirt|coarse_dirt|rooted_dirt|dirt_path)$/;
+const idOf = (b: string | null | undefined) => (b ?? '').replace(/^minecraft:/, '').replace(/\[.*$/, '');
+/** The water's next try after one that did not take. */
+export const PLOT_WATER_RETRY_MS = 2 * 60 * MINUTE;
+
+/**
+ * What a crop plot needs to be one again: its water put back when the middle holds something else, and the ground
+ * cells gone back to grass or dirt (with air over them) tilled again. Nothing kept a plot up once it was made: on
+ * plot1 the middle turned to cobblestone (about Nov 23), farmland left bare a while dries to dirt and greens over, and
+ * Baritone's farm only replants farmland, never tills. 79 farmland became 27 by Nov 30, and the wheat a day fell from
+ * about 1000 to 224; every round "nothing ripe to harvest. Baritone: Farm failed", the cows "need 2 wheat to breed".
+ * Pure: `ground` is the plot's layer and `above` the one over it, x fastest then z (world.region's order).
+ */
+export function plotUpkeep(site: Site, ground: (string | null)[], above: (string | null)[], size = SIZE): { water: boolean; till: Site[] } {
+  const mid = (size - 1) / 2;
+  const water = !/^water$/.test(idOf(ground[mid * size + mid]));
+  const till: Site[] = [];
+  for (let i = 0; i < size * size; i++) {
+    const x = i % size, z = Math.floor(i / size);
+    if (x === mid && z === mid) continue;
+    if (TILLABLE.test(idOf(ground[i])) && /^(air|cave_air)$/.test(idOf(above[i]))) till.push({ x: site.x + x, y: site.y, z: site.z + z });
+  }
+  return { water, till };
+}
+
+/**
+ * The farm round's upkeep of one plot, before the harvest: the water first (the plot's own steps: a bucket from the
+ * chests or the lake, the middle dug out and the water poured; tried again only after PLOT_WATER_RETRY_MS when it did
+ * not take), then the hoe on each cell gone back to ground. What it did, for the round's report; nothing when the
+ * plot is whole.
+ */
+export async function keepPlot(ctx: GoalContext, p: { x: number; y: number; z: number; width?: number; length?: number }): Promise<string | undefined> {
+  if ((p.width ?? SIZE) !== SIZE || (p.length ?? SIZE) !== SIZE) return undefined;
+  const site = { x: p.x, y: p.y, z: p.z };
+  const layer = async (y: number) => (await ctx.call<{ blocks: (string | null)[] }>('world.region', { ...site, y, width: SIZE, height: 1, length: SIZE })).blocks;
+  const need = plotUpkeep(site, await layer(site.y), await layer(site.y + 1));
+  const out: string[] = [];
+  const last = ctx.world.lastDone?.['plot-water'];
+  if (need.water && (last === undefined || !(ctx.s.now - last >= 0 && ctx.s.now - last < PLOT_WATER_RETRY_MS))) {
+    const st = { step: 0, data: { site, levelled: true } } as unknown as MilestoneState;
+    const got = await waterBucketStep.run(ctx, st);
+    const poured = got.status === 'done' && !ctx.signal.aborted ? await waterStep.run(ctx, st) : got;
+    if (poured.status !== 'done') (ctx.world.lastDone ??= {})['plot-water'] = ctx.s.now;
+    out.push(poured.status === 'done' ? `the plot's water back (${poured.text})` : `the plot's water is gone: ${poured.text.slice(0, 100)}`);
+    await holdHarmless(ctx);
+  }
+  if (need.till.length && !ctx.signal.aborted) {
+    let hoe = carried(ctx, /_hoe$/)[0]?.name ?? [...(await inv(ctx)).keys()].find(n => /_hoe$/.test(n));
+    if (!hoe) for (const kind of ['diamond', 'iron', 'stone', 'wooden']) if (await takeFromChests(ctx, `${kind}_hoe`, 1).catch(() => 0)) { hoe = `${kind}_hoe`; break; }
+    if (!hoe) out.push(`${need.till.length} cell(s) to till, no hoe`);
+    else {
+      let tilled = 0;
+      for (const at of need.till) {
+        if (ctx.signal.aborted) break;
+        const r = await ctx.act('use-item-on-block', { ...at, item: hoe, face: 'up' }).catch(() => ({ ok: false, text: '' }));
+        if (/farmland/.test(r.text)) tilled++;
+      }
+      out.push(`tilled ${tilled} of ${need.till.length} cell(s) gone back to ground`);
+      if (tilled) ctx.world.landmarks.foundAt = 0; // pick up the farmland again
+    }
+  }
+  return out.length ? out.join('; ') : undefined;
+}
+
 /** One crop plot (id `plot` + n, so a second can follow the first). */
 export function cropPlotMilestone(n: number, prereqs: string[]): Milestone {
   return {
