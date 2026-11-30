@@ -371,8 +371,15 @@ public final class Handlers {
             List<net.minecraft.world.level.block.Block> avoidNow = new java.util.ArrayList<>(avoid.value);
             for (String n : names) avoidNow.remove(new baritone.api.utils.BlockOptionalMeta(n).getBlock());
             avoid.value = avoidNow;
-            // no target below minY (the surface rung's coal: Protection.mineFloor)
+            // no target below minY (the surface rung's coal: Protection.mineFloor). And no exploring under one: with every
+            // ore it knows of below the floor, Baritone's miner explores (exploreForBlocks) by running away toward its
+            // legitMineYLevel, -59, the very depth the floor keeps it from. Live Nov 30 a surface run so walked from the
+            // yard down to (-434, -54, 2041) in 98 s, water over its head, and the round was lost. Off, it says "No
+            // locations ... known" and the run is dry at once.
             Protection.mineFloor = p.has("minY") ? p.get("minY").getAsInt() : Integer.MIN_VALUE;
+            var explore = baritone.api.BaritoneAPI.getSettings().exploreForBlocks;
+            boolean exploreBefore = explore.value;
+            if (Protection.mineFloor != Integer.MIN_VALUE) explore.value = false;
             Processes.baritone().getMineProcess().mineByName(count, names);
             // Baritone counts a block's drops from its loot table and misses some (a berry bush's berries: it harvested
             // 78 when asked for 12). Also stop once the inventory holds `count` of the block's own item (the same "have
@@ -384,6 +391,7 @@ public final class Handlers {
                 reason -> {
                     avoid.value = avoidBefore;
                     Protection.mineFloor = Integer.MIN_VALUE;
+                    explore.value = exploreBefore;
                     return obj("gained", Processes.gained(before, Processes.inventoryCounts(Minecraft.getInstance())),
                         "at", pos(Minecraft.getInstance().player.blockPosition()));
                 });
