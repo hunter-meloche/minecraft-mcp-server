@@ -690,6 +690,13 @@ const SURFACE_SLICE = 90_000;
 const SURFACE_WANT = 24;
 /** Less of the budget than this left: no other round. */
 const SURFACE_LAST = 20_000;
+/**
+ * How far below home's ground the surface rung's coal may lie. Once the coal by the surface near home was mined out
+ * (from about Nov 25), the nearest coal Baritone's miner knew of lay deep, and every run walked down the caves to it
+ * (to y -23 and -54 from a yard at 63), with no deep kit, spent its 90 s round on the way and came back with nothing:
+ * 72 of 96 runs from Nov 25 to 30, against 15 of 219 the week before.
+ */
+export const SURFACE_DEPTH = 24;
 
 /**
  * Rung 6. Coal from the surface, near home (the stock trips' way: the mine tool walks out of the home area to the
@@ -738,7 +745,11 @@ const surface: WorkTask = {
       // not over the fence to it (yardgates.ts)
       await leaveYard(ctx);
       // the mine tool counts what is carried of the ore's own drop: up to that and the want, the want is met
-      const r = await ctx.act('mine-blocks', { block, count: carried(items, [f.items[0]]) + want - got, timeoutMs: slice, maxFromHome: ctx.world.leash });
+      const r = await ctx.act('mine-blocks', {
+        block, count: carried(items, [f.items[0]]) + want - got, timeoutMs: slice, maxFromHome: ctx.world.leash,
+        // no deeper than the surface's: none in sight up there, the tool says so at once and the run is dry
+        ...(ctx.s.home ? { minY: Math.floor(ctx.s.home.y) - SURFACE_DEPTH } : {})
+      });
       said = r.text.split('\n')[0].slice(0, 100);
       items = (await ctx.call<{ items?: InventoryItem[] }>('inventory').catch(() => undefined))?.items ?? items;
       const more = Math.max(0, carried(items) - before - got);

@@ -204,6 +204,7 @@ public final class Protection {
      * everything while our own dig or build has the rule lifted.
      */
     public static List<BlockPos> mineTargets(List<BlockPos> locs) {
+        locs = mineAbove(locs, mineFloor);
         if (!mineAsked) { mineAsked = true; System.out.println("[claudebridge] mine: ground and ore in the home zone's column are no targets"); }
         Minecraft mc = Minecraft.getInstance();
         var level = mc == null ? null : mc.level;
@@ -216,6 +217,20 @@ public final class Protection {
             System.out.println("[claudebridge] mine: " + (locs.size() - kept.size()) + " target(s) in the home zone's column left out");
         }
         return kept;
+    }
+
+    /**
+     * The lowest y a mine target may have while a mine asks for one (Handlers "mine" minY), else Integer.MIN_VALUE. The
+     * surface rung's coal: once the coal by the surface near home was mined out, the nearest the miner knew of lay deep,
+     * and it walked down through the caves to it (to y -23 and -54 from a yard at 63, with no deep kit) and spent the
+     * round on the way: 72 of 96 runs from Nov 25 to 30 brought nothing.
+     */
+    static volatile int mineFloor = Integer.MIN_VALUE;
+
+    /** The targets at `floor` or above; the list itself when nothing comes off. */
+    static List<BlockPos> mineAbove(List<BlockPos> locs, int floor) {
+        if (floor == Integer.MIN_VALUE || locs.stream().allMatch(p -> p.getY() >= floor)) return locs;
+        return new ArrayList<>(locs.stream().filter(p -> p.getY() >= floor).toList());
     }
 
     /** The same with the block at a place given (null: not known, kept). The list itself when nothing comes off. */

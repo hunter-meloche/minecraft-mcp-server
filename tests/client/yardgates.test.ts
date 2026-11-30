@@ -56,7 +56,7 @@ const liveWorld = (over: Partial<WorldMemory> = {}): WorldMemory => ({
  */
 function bot(at: Pos, opts: { world?: WorldMemory; shut?: (to: Pos) => boolean; dimension?: string; items?: InventoryItem[]; timeOfDay?: number } = {}) {
   const world = opts.world ?? liveWorld();
-  const me = { pos: { ...at }, walks: [] as string[], climbs: [] as string[], said: [] as string[], acts: [] as string[], homeMs: [] as number[], looks: 0, explored: [] as Pos[], throws: [] as string[] };
+  const me = { pos: { ...at }, walks: [] as string[], climbs: [] as string[], said: [] as string[], acts: [] as string[], homeMs: [] as number[], looks: 0, explored: [] as Pos[], throws: [] as string[], mines: [] as Record<string, unknown>[] };
   const move = (to: Pos, how: string) => {
     if (inside(me.pos) !== inside(to) && !throughGate(me.pos, to)) me.climbs.push(`${how} ${fmt(me.pos)} to ${fmt(to)}`);
     me.pos = { ...to };
@@ -109,7 +109,7 @@ function bot(at: Pos, opts: { world?: WorldMemory; shut?: (to: Pos) => boolean; 
         me.explored.push({ ...me.pos });
         return { ok: true, text: `No ${a.target} within ${a.maxDistance} blocks ${a.direction}` };
       }
-      if (tool === 'mine-blocks') { move({ x: -500, y: 63, z: 2150 }, tool); return { ok: true, text: `Mined 0 ${a.block}: nothing gained` }; }
+      if (tool === 'mine-blocks') { me.mines.push(a); move({ x: -500, y: 63, z: 2150 }, tool); return { ok: true, text: `Mined 0 ${a.block}: nothing gained` }; }
       if (tool === 'drop-item') { me.throws.push(`${a.item} from ${fmt(me.pos)} toward ${fmt(to)}`); return { ok: true, text: `Dropped ${a.count} ${a.item}` }; }
       if (tool === 'store-in-chest') return { ok: true, text: `Stored ${a.count} ${a.item} in the chest at ${fmt(to)}` };
       return { ok: true, text: 'ok' };
@@ -294,6 +294,8 @@ test('the walks that leave the yard go out by a gate: the deep trip to its mine 
   t.like(await LADDER.find(r => r.name === 'surface')!.run(surface.ctx, 'coal', 300_000, Date.now), { gain: 0 });
   t.deepEqual(surface.me.walks, cells('east', false));
   t.deepEqual(surface.me.acts, ['mine-blocks']);
+  // and the coal by the surface only, no deeper than 24 under home (no target below y 39): not down the caves to deep coal
+  t.like(surface.me.mines[0], { block: 'coal_ore', maxFromHome: 96, minY: 39 });
   // the stock trip for coal (the chests have the rest): out by the nearest gate, the miner, and home in by the gate on
   // the way back from where it mined
   const kit: InventoryItem[] = ['stone_pickaxe', 'stone_axe', 'stone_shovel', 'stone_sword'].map((name, slot): InventoryItem => ({ slot, name, count: 1, damage: 0, maxDamage: 131 }))

@@ -163,6 +163,20 @@ test('mine-blocks never digs up the home area: from home it walks out to ore bey
   t.regex((await run('mine-blocks', { block: 'coal_ore', count: 3, maxFromHome: 96 })).text, /^Mined for 20s/);
   t.like(gotos[0], { x: 45, z: 0 }, 'to the coal within the leash first');
   t.is(mines(), before + 1);
+
+  // a floor (the surface rung's): the deep coal below it is no place to walk to, and the miner is told it too
+  pos = { x: 20.5, y: 64, z: 0.5 };
+  ores = [{ x: 30, y: 10, z: 0 }, { x: 0, y: 50, z: 45 }];
+  gotos.length = 0;
+  t.regex((await run('mine-blocks', { block: 'coal_ore', count: 3, maxFromHome: 96, minY: 39 })).text, /^Mined for 20s/);
+  t.like(gotos[0], { x: 0, z: 45 }, 'the coal over the floor, not the nearer one under it');
+  t.like(request.getCalls().filter(c => c.args[0] === 'mine').at(-1)!.args[1], { block: 'coal_ore', minY: 39 });
+  t.false('minY' in (request.getCalls().filter(c => c.args[0] === 'mine').at(-2)!.args[1] as object), 'no floor unless asked');
+  pos = { x: 20.5, y: 64, z: 0.5 };
+  ores = [{ x: 30, y: 10, z: 0 }];
+  const deepOnly = await run('mine-blocks', { block: 'coal_ore', count: 3, maxFromHome: 96, minY: 39 });
+  t.true(deepOnly.isError);
+  t.regex(deepOnly.text, /within 96 of home, at y 39 or above\)/);
 });
 
 /** world.region answers: all air the first time (the materials check), then `blocks` (the check after building). */

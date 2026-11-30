@@ -841,9 +841,10 @@ export function registerClientTools(factory: ToolFactory, bridge: BridgeClient, 
    * would find nothing. Walk out first, to above the nearest block of the kind outside the zone. Returns an error
    * reply when there's none in sight, else undefined (also when the bot isn't in the zone). Given `maxFromHome` (the
    * brain's leash, across the ground), only to blocks no further from home than that, and from wherever the bot
-   * stands: outside the zone Baritone's miner heads for the nearest it knows of, at any distance.
+   * stands: outside the zone Baritone's miner heads for the nearest it knows of, at any distance. Given `minY`, only
+   * to blocks at that height or above (the miner is held to it as well: Protection.mineFloor in the mod).
    */
-  const leaveHomeZone = async (names: string[], maxFromHome = Infinity): Promise<ReturnType<ToolFactory['createResponse']> | undefined> => {
+  const leaveHomeZone = async (names: string[], maxFromHome = Infinity, minY = -Infinity): Promise<ReturnType<ToolFactory['createResponse']> | undefined> => {
     const s = await status();
     const world = worldIdFromSeed(s.hashedSeed ?? undefined);
     const home = world ? readHomes()[world]?.home : undefined;
@@ -857,13 +858,13 @@ export function registerClientTools(factory: ToolFactory, bridge: BridgeClient, 
     for (const name of names) {
       const found = await call<{ positions: Pos[] }>('world.findBlocks', { block: name, maxDistance: 128, count: 256, ...away }, 60_000);
       for (const p of found.positions) {
-        if (outsideZone(home, p) < MINE_BEYOND || Math.hypot(p.x - home.x, p.z - home.z) > maxFromHome) continue;
+        if (outsideZone(home, p) < MINE_BEYOND || Math.hypot(p.x - home.x, p.z - home.z) > maxFromHome || p.y < minY) continue;
         if (!best || Math.hypot(p.x - me.x, p.y - me.y, p.z - me.z) < Math.hypot(best.x - me.x, best.y - me.y, best.z - me.z)) best = p;
       }
     }
     if (!best) {
       return factory.createErrorResponse(`No ${names.join(' or ')} in sight outside the home area (${MINE_BEYOND}+ blocks past ${zoneRect ? 'the yard' : `${HOME_ZONE} blocks from home ${fmt(home)}`}` +
-        `${Number.isFinite(maxFromHome) ? `, within ${maxFromHome} of home` : ''}); the bot doesn't mine in the home area. Go further out (explore) and mine from there.`);
+        `${Number.isFinite(maxFromHome) ? `, within ${maxFromHome} of home` : ''}${Number.isFinite(minY) ? `, at y ${minY} or above` : ''}); the bot doesn't mine in the home area. Go further out (explore) and mine from there.`);
     }
     const r = await call<ProcessResult & { arrived: boolean }>('goto', { ...best, xz: true, range: 3, timeoutMs: 180_000 }, 195_000);
     if (!r.arrived && outsideZone(home, (await status()).position!) <= 8) {
@@ -1315,9 +1316,10 @@ export function registerClientTools(factory: ToolFactory, bridge: BridgeClient, 
       block: z.string().describe("Block to mine, e.g. 'oak_log', 'stone', or several comma-separated: 'iron_ore,deepslate_iron_ore'"),
       count: z.coerce.number().int().positive().optional().describe('How many of the item to have in the inventory when done (default: 1)'),
       timeoutMs: z.number().int().min(1000).optional().describe('Give up after this long (default: 300000)'),
-      maxFromHome: z.coerce.number().positive().optional().describe('From inside the home area, walk out only to blocks at most this far from home (horizontally)')
+      maxFromHome: z.coerce.number().positive().optional().describe('From inside the home area, walk out only to blocks at most this far from home (horizontally)'),
+      minY: z.coerce.number().int().optional().describe('Mine no block below this height')
     },
-    async ({ block, count = 1, timeoutMs = 300_000, maxFromHome }: { block: string; count?: number; timeoutMs?: number; maxFromHome?: number }) => {
+    async ({ block, count = 1, timeoutMs = 300_000, maxFromHome, minY }: { block: string; count?: number; timeoutMs?: number; maxFromHome?: number; minY?: number }) => {
       const names = block.split(',').map(n => n.trim().replace(/^minecraft:/, '')).filter(Boolean);
       const dim = await dimension();
       let guarded = 0;
@@ -1326,11 +1328,11 @@ export function registerClientTools(factory: ToolFactory, bridge: BridgeClient, 
         guarded += near.positions.filter(p => protection.has(dim, p)).length;
       }
       if (guarded && names.length === 1) return mineAround(names[0], count, timeoutMs, dim, guarded);
-      const out = await leaveHomeZone(names, maxFromHome);
+      const out = await leaveHomeZone(names, maxFromHome, minY);
       if (out) return out;
       let r: ProcessResult & { gained: Record<string, number> };
       try {
-        r = await call<ProcessResult & { gained: Record<string, number> }>('mine', { block, count, timeoutMs }, timeoutMs + 15_000);
+        r = await call<ProcessResult & { gained: Record<string, number> }>('mine', { block, count, timeoutMs, ...(minY !== undefined ? { minY } : {}) }, timeoutMs + 15_000);
       } catch (e) {
         const msg = (e as Error).message;
         if (msg.startsWith('needs_tool: ')) return factory.createErrorResponse(msg.slice(12) + '. Craft one first.');

@@ -371,6 +371,8 @@ public final class Handlers {
             List<net.minecraft.world.level.block.Block> avoidNow = new java.util.ArrayList<>(avoid.value);
             for (String n : names) avoidNow.remove(new baritone.api.utils.BlockOptionalMeta(n).getBlock());
             avoid.value = avoidNow;
+            // no target below minY (the surface rung's coal: Protection.mineFloor)
+            Protection.mineFloor = p.has("minY") ? p.get("minY").getAsInt() : Integer.MIN_VALUE;
             Processes.baritone().getMineProcess().mineByName(count, names);
             // Baritone counts a block's drops from its loot table and misses some (a berry bush's berries: it harvested
             // 78 when asked for 12). Also stop once the inventory holds `count` of the block's own item (the same "have
@@ -381,6 +383,7 @@ public final class Handlers {
                 () -> { var inv = Processes.inventoryCounts(Minecraft.getInstance()); return own.stream().mapToInt(n -> inv.getOrDefault(n, 0)).sum() >= count; },
                 reason -> {
                     avoid.value = avoidBefore;
+                    Protection.mineFloor = Integer.MIN_VALUE;
                     return obj("gained", Processes.gained(before, Processes.inventoryCounts(Minecraft.getInstance())),
                         "at", pos(Minecraft.getInstance().player.blockPosition()));
                 });
