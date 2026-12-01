@@ -17,10 +17,10 @@ test.beforeEach(() => { resetYardPit(); });
 const PIT: Pos = { x: -557, y: 61, z: 2199 };
 const COBBLE: InventoryItem[] = [{ slot: 8, name: 'cobblestone', count: 47 }];
 
-/** The live blocks from y 60 to 64, x -558..-556, z 2198..2200 (get-block-info at 02:20Z). */
+/** The live blocks from y 60 to 64, x -558..-556, z 2198..2200 (get-block-info at 02:20Z), in a lawn 2 round. */
 function livePit(): Map<string, string> {
   const m = new Map<string, string>();
-  for (let x = -558; x <= -556; x++) for (let z = 2198; z <= 2200; z++) {
+  for (let x = -559; x <= -555; x++) for (let z = 2197; z <= 2201; z++) {
     m.set(`${x},60,${z}`, 'dirt'); m.set(`${x},61,${z}`, 'dirt'); m.set(`${x},62,${z}`, 'grass_block');
     m.set(`${x},63,${z}`, 'air'); m.set(`${x},64,${z}`, 'air');
   }
@@ -34,13 +34,17 @@ function regionOf(m: Map<string, string>, b: Region): (string | null)[] {
   for (let y = b.y; y < b.y + b.height; y++) for (let z = b.z; z < b.z + b.length; z++) for (let x = b.x; x < b.x + b.width; x++) out.push(m.get(`${x},${y},${z}`) ?? null);
   return out;
 }
-const BOX: Region = { x: -558, y: 60, z: 2198, width: 3, height: 5, length: 3 };
+const BOX: Region = { x: -559, y: 60, z: 2197, width: 5, height: 5, length: 5 };
 
 test('the live pit: shut in on every side 2 under the lawn (its one open neighbour is 1 high), open over its head: 2 blocks up', (t) => {
   t.deepEqual(pitOut(regionOf(livePit(), BOX), BOX, PIT, 62), { climb: 2 });
-  // the cobblestone over the open cell beside it gone: a way out on foot, no pit
+  // the cobblestone over the open cell beside it gone: that cell is the same hole (a trench 2 long, shut all round),
+  // still a pit
   const side = livePit(); side.set('-557,62,2198', 'air');
-  t.deepEqual(pitOut(regionOf(side, BOX), BOX, PIT, 62), { why: 'a way out of (-557, 61, 2199) by (-557, 61, 2198): no pit' });
+  t.deepEqual(pitOut(regionOf(side, BOX), BOX, PIT, 62), { climb: 2 });
+  // and a step up out of the trench's far end: a way out on foot by the cell beside it, no pit
+  const stair = livePit(); stair.set('-557,62,2198', 'air'); stair.set('-557,62,2197', 'air');
+  t.deepEqual(pitOut(regionOf(stair, BOX), BOX, PIT, 62), { why: 'a way out of (-557, 61, 2199) by (-557, 61, 2198): no pit' });
   // a step up out of it (a cell open on the ground's level, ground under it)
   const step = livePit(); step.set('-556,62,2199', 'air');
   t.deepEqual(pitOut(regionOf(step, BOX), BOX, PIT, 62), { why: 'a way out of (-557, 61, 2199) by (-556, 62, 2199): no pit' });
@@ -120,7 +124,7 @@ test('out of a pit: dirt first when carried; with too little of anything to fill
   const none = ctxIn(livePit(), [{ slot: 3, name: 'dirt', count: 1 }]);
   await t.throwsAsync(outOfPit.run(none.ctx), { message: 'nothing to pillar out of the pit at (-557, 61, 2199) with (2 of dirt, cobblestone, cobbled_deepslate carried)' });
   t.false(none.calls.some(c => c.method === 'pillar'));
-  const open = livePit(); open.set('-557,62,2198', 'air');
+  const open = livePit(); open.set('-557,62,2198', 'air'); open.set('-557,62,2197', 'air');
   const walk = ctxIn(open);
   t.is(await outOfPit.run(walk.ctx), 'a way out of (-557, 61, 2199) by (-557, 61, 2198): no pit');
   t.false(walk.calls.some(c => c.method === 'pillar'));
@@ -161,4 +165,58 @@ test('the live pit at 02:39Z: one of the yard\'s cows in it with the bot (no blo
   await t.throwsAsync(outOfPit.run(wolf.ctx), { message: 'a wolf in the pit with it at (-557, 61, 2199): no pillar up' });
   t.deepEqual(wolf.attacked, []);
   t.false(wolf.calls.some(c => c.method === 'pillar'));
+});
+
+/**
+ * Dec 1 (22:51Z): after the pens' sheep round the bot stood 30 minutes at (-530, 61, 2198), out past the yard's east
+ * fence, in a trench 2 long and 2 deep: its west wall the yard's own fill dirt (Baritone breaks no kind it built), a
+ * grass block over each cell a head over the lawn, the step out at its south end (onto cobblestone) under one of them.
+ * Every look found "a way out ... by (-530, 61, 2199)", the trench's other cell, and left it 10 minutes more; the
+ * shelter walled it in there for the night. The blocks are the live ones (get-block-info at 23:20Z).
+ */
+function liveTrench(): Map<string, string> {
+  const m = new Map<string, string>();
+  for (let x = -532; x <= -528; x++) for (let z = 2196; z <= 2200; z++) {
+    m.set(`${x},60,${z}`, 'dirt'); m.set(`${x},61,${z}`, 'dirt'); m.set(`${x},62,${z}`, 'grass_block');
+    m.set(`${x},63,${z}`, 'air'); m.set(`${x},64,${z}`, 'air');
+  }
+  m.set('-532,60,2199', 'air'); m.set('-532,60,2200', 'air'); m.set('-530,60,2198', 'grass_block');
+  m.set('-530,61,2198', 'air'); m.set('-530,61,2199', 'air'); m.set('-530,61,2200', 'cobblestone');
+  m.set('-530,62,2198', 'air'); m.set('-530,62,2199', 'air'); m.set('-530,62,2200', 'air'); m.set('-529,62,2199', 'dirt');
+  m.set('-530,63,2198', 'grass_block'); m.set('-530,63,2199', 'grass_block'); m.set('-529,63,2199', 'grass_block');
+  return m;
+}
+const TRENCH: Pos = { x: -530, y: 61, z: 2198 };
+const TRENCH_BOX: Region = { x: -532, y: 60, z: 2196, width: 5, height: 5, length: 5 };
+
+test('the live trench (Dec 1): its other cell is no way out, and the step at its end has a grass block over the jump: a pit, the grass over its head dug for the pillar', (t) => {
+  t.deepEqual(pitOut(regionOf(liveTrench(), TRENCH_BOX), TRENCH_BOX, TRENCH, 62), { climb: 2, dig: [{ x: -530, y: 63, z: 2198 }] });
+  // the grass over the step gone: it walks out by the trench's other cell
+  const jump = liveTrench(); jump.set('-530,63,2199', 'air');
+  t.deepEqual(pitOut(regionOf(jump, TRENCH_BOX), TRENCH_BOX, TRENCH, 62), { why: 'a way out of (-530, 61, 2198) by (-530, 61, 2199): no pit' });
+  // a chest over its head is nobody's ground to dig: no pillar
+  const chest = liveTrench(); chest.set('-530,63,2198', 'chest');
+  t.deepEqual(pitOut(regionOf(chest, TRENCH_BOX), TRENCH_BOX, TRENCH, 62), { why: 'chest over its head at (-530, 63, 2198): no pillar up' });
+});
+
+test('the live trench: the run digs the grass over its head, then pillars up 2', async (t) => {
+  const { ctx, calls, dug } = ctxIn(liveTrench());
+  ctx.s.position = { x: TRENCH.x + 0.5, y: TRENCH.y, z: TRENCH.z + 0.5 };
+  t.is(await outOfPit.run(ctx), 'pillared up out of a pit 2 deep at (-530, 61, 2198) on 2 cobblestone (the pit filled with it)');
+  t.deepEqual(dug, [{ x: -530, y: 63, z: 2198 }]);
+  t.deepEqual(calls.find(c => c.method === 'world.region')!.p, TRENCH_BOX as unknown as Record<string, unknown>);
+  t.deepEqual(calls.find(c => c.method === 'pillar')!.p, { item: 'cobblestone', count: 2 });
+});
+
+test('the live trench: a sheep in the cell beside the bot\'s, its box reaching in (no block goes in), is culled before the pillar; one a cell and more off is left', async (t) => {
+  const sheep: Seen = { id: 11, name: 'sheep', category: 'creature', position: { x: -529.6, y: 61, z: 2199.3 }, distance: 1.0 };
+  const off: Seen = { id: 12, name: 'sheep', category: 'creature', position: { x: -529.5, y: 61, z: 2199.6 }, distance: 1.2 };
+  const live = ctxIn(liveTrench(), COBBLE, undefined, [sheep]);
+  live.ctx.s.position = { x: TRENCH.x + 0.5, y: TRENCH.y, z: TRENCH.z + 0.5 };
+  t.is(await outOfPit.run(live.ctx), 'pillared up out of a pit 2 deep at (-530, 61, 2198) on 2 cobblestone (the pit filled with it)');
+  t.deepEqual(live.attacked, ['sheep']);
+  const clear = ctxIn(liveTrench(), COBBLE, undefined, [off]);
+  clear.ctx.s.position = { x: TRENCH.x + 0.5, y: TRENCH.y, z: TRENCH.z + 0.5 };
+  await outOfPit.run(clear.ctx);
+  t.deepEqual(clear.attacked, []);
 });

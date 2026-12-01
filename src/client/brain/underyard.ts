@@ -517,6 +517,8 @@ export async function fillShaft(ctx: GoalContext, col: Column, climb: Pos, top: 
 const PIT_STILL_MS = 2 * MINUTE;
 /** The yard's livestock (the pens' kinds and the farm's): one fallen into a pit with the bot is culled for the way up. */
 const PIT_LIVESTOCK: ReadonlySet<string> = new Set(['cow', 'sheep', 'pig', 'chicken']);
+/** Half the width of a mob's box, by kind (the game's): what of it reaches into the pit's cell from the next one. */
+const PIT_HALF_WIDTH: Readonly<Record<string, number>> = { cow: 0.45, sheep: 0.45, pig: 0.45, chicken: 0.2 };
 /** And only one within this of the bot (the pit's cell is 1 wide). */
 const PIT_REACH = 1.5;
 /** Where the bot last stood still, and since when (the snapshot's clock): for the pit's wants. */
@@ -524,28 +526,56 @@ let stillAt: { key: string; since: number } | undefined;
 /** For tests: the bot has stood nowhere yet. */
 export function resetYardPit(): void { stillAt = undefined; }
 
+/** Natural ground over the bot's head in a pit's column: dug for the pillar (nothing that falls, nothing built). */
+const PIT_ROOF_DIG = /^(minecraft:)?(dirt|grass_block|coarse_dirt|podzol|rooted_dirt|mycelium|stone|andesite|diorite|granite|tuff|deepslate)(\[|$)/;
+
 /**
- * Shut in a pit in the yard: of the cells round the bot (the box from 1 under its feet to 2 over the lawn), none it
- * can walk into or step up onto (open 2 high, with ground under it) at its feet's level or one up, and open over its
- * head up to the lawn's level and a head over it, the way a pillar of `climb` blocks goes up. `cells` are the box's,
- * x fastest, then z, then y (world.region). `why`: no pit, or no pillar out of it.
+ * Shut in a pit in the yard: from the bot's cell no walk (a step along, up or down one, as a player walks) gets to the
+ * lawn's level or the edge of the box (2 round it, from 1 under its feet to 2 over the lawn), and the column over its
+ * head up to the lawn's level and a head over it is open, or natural ground it may dig (`dig`), the way a pillar of
+ * `climb` blocks goes up. `cells` are the box's, x fastest, then z, then y (world.region). `why`: no pit (the first
+ * step of the walk out), or no pillar out of it. A cell beside it open 2 high is no way out by itself: on Dec 1
+ * (22:51Z) the bot stood 30 minutes in a trench 2 long and 2 deep at (-530, 61, 2198), its walls its own dirt, a
+ * grass block over the step at its end; every look found "a way out ... by (-530, 61, 2199)", the other half of it.
  */
-export function pitOut(cells: (string | null)[], box: Region, feet: Pos, ground: number): { climb: number } | { why: string } {
-  const at = (x: number, y: number, z: number) => cells[(y - box.y) * box.width * box.length + (z - box.z) * box.width + (x - box.x)];
+export function pitOut(cells: (string | null)[], box: Region, feet: Pos, ground: number): { climb: number; dig?: Pos[] } | { why: string } {
+  const inBox = (x: number, y: number, z: number) => x >= box.x && x < box.x + box.width && z >= box.z && z < box.z + box.length && y >= box.y && y < box.y + box.height;
+  const at = (x: number, y: number, z: number) => inBox(x, y, z) ? cells[(y - box.y) * box.width * box.length + (z - box.z) * box.width + (x - box.x)] : null;
   const open = (x: number, y: number, z: number) => { const b = at(x, y, z); return !!b && OPEN.test(b); };
   const solid = (x: number, y: number, z: number) => { const b = at(x, y, z); return !!b && !NOT_GROUND.test(b) && !LIQUID.test(b); };
+  const stand = (x: number, y: number, z: number) => open(x, y, z) && open(x, y + 1, z) && solid(x, y - 1, z);
   const climb = ground + 1 - feet.y;
   if (climb < 2) return { why: `on the lawn's level at ${fmt(feet)}` };
-  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-    const x = feet.x + dx, z = feet.z + dz;
-    for (const y of [feet.y, feet.y + 1]) {
-      if (open(x, y, z) && open(x, y + 1, z) && solid(x, y - 1, z)) return { why: `a way out of ${fmt(feet)} by ${fmt({ x, y, z })}: no pit` };
+  const edge = (x: number, z: number) => x === box.x || x === box.x + box.width - 1 || z === box.z || z === box.z + box.length - 1;
+  // the walk: breadth first from its feet, each cell with the first step that led there
+  const seen = new Set<string>([fmt(feet)]);
+  const queue: { p: Pos; first?: Pos }[] = [{ p: feet }];
+  while (queue.length) {
+    const { p, first } = queue.shift()!;
+    if (first && (p.y >= ground + 1 || edge(p.x, p.z))) return { why: `a way out of ${fmt(feet)} by ${fmt(first)}: no pit` };
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const x = p.x + dx, z = p.z + dz;
+      const steps: Pos[] = [];
+      if (stand(x, p.y, z)) steps.push({ x, y: p.y, z });
+      // up one: room over its own head for the jump
+      if (stand(x, p.y + 1, z) && open(p.x, p.y + 2, p.z)) steps.push({ x, y: p.y + 1, z });
+      // down one: room to walk off at its own height first
+      if (stand(x, p.y - 1, z) && open(x, p.y + 1, z)) steps.push({ x, y: p.y - 1, z });
+      for (const q of steps) {
+        if (seen.has(fmt(q))) continue;
+        seen.add(fmt(q));
+        queue.push({ p: q, first: first ?? q });
+      }
     }
   }
+  const dig: Pos[] = [];
   for (let y = feet.y + 2; y <= ground + 2; y++) {
-    if (!open(feet.x, y, feet.z)) return { why: `${at(feet.x, y, feet.z) ?? 'nothing seen'} over its head at ${fmt({ x: feet.x, y, z: feet.z })}: no pillar up` };
+    if (open(feet.x, y, feet.z)) continue;
+    const b = at(feet.x, y, feet.z);
+    if (b && PIT_ROOF_DIG.test(b)) { dig.push({ x: feet.x, y, z: feet.z }); continue; }
+    return { why: `${b ?? 'nothing seen'} over its head at ${fmt({ x: feet.x, y, z: feet.z })}: no pillar up` };
   }
-  return { climb };
+  return dig.length ? { climb, dig } : { climb };
 }
 
 /**
@@ -585,7 +615,7 @@ export const outOfPit: Goal = {
     const feet = floored(st?.position ?? ctx.s.position);
     if (!inColumn(col, feet) || underYard(feet, home, ctx.world.yard)) return `not in a pit in the yard at ${fmt(feet)}`;
     if (st?.inLava || st?.underWater) throw new Error(`in ${st.inLava ? 'lava' : 'water'} at ${fmt(feet)}: no pillar up`);
-    const box = { x: feet.x - 1, y: feet.y - 1, z: feet.z - 1, width: 3, height: col.ground + 2 - feet.y + 2, length: 3 };
+    const box = { x: feet.x - 2, y: feet.y - 1, z: feet.z - 2, width: 5, height: col.ground + 2 - feet.y + 2, length: 5 };
     if (box.height < 4) return `on the lawn's level at ${fmt(feet)}`;
     // the shelter's wall-in roofs the pit over (its own cobblestone, 2 over its feet): those cells of its own over its
     // head are dug first. Live the first run found it so at night and could not pillar up
@@ -603,6 +633,14 @@ export const outOfPit: Goal = {
     // a way out (a cellar, a stair down): no pit, and the cell is left alone a while as if the bot had just come
     if ('why' in out && /: no pit$/.test(out.why)) { stillAt = { key: fmt(feet), since: ctx.s.now + 10 * MINUTE }; return out.why; }
     if ('why' in out) throw new Error(out.why);
+    // natural ground over its head (Dec 1: a grass block a head over the lawn roofed the trench): dug by hand, as
+    // Baritone may break no ground in the home zone's column
+    for (const c of out.dig ?? []) {
+      const r = await ctx.act('dig-block', { ...c }).catch((e: Error) => ({ ok: false, text: e.message }));
+      stopped();
+      if (!r.ok || !/^(Dug|No block)/.test(r.text)) throw new Error(`could not dig the ground over its head at ${fmt(c)}: ${r.text.slice(0, 80)}`);
+      ctx.progress(`dug the ground over its head at ${fmt(c)}`);
+    }
     const items = (await ctx.call<{ items?: InventoryItem[] }>('inventory').catch(() => undefined))?.items ?? ctx.s.items;
     stopped();
     const kind = FILL.find(k => items.filter(i => i.slot < 36 && i.name === k).reduce((n, i) => n + i.count, 0) >= out.climb);
@@ -616,7 +654,11 @@ export const outOfPit: Goal = {
     if (!seen) throw new Error(`could not look for anything in the pit with it at ${fmt(feet)}`);
     // (within reach as well: live a look listed 16 of the pens' animals at the pit's cell, none of them within 4 for
     // the fight that came after; one cow was there)
-    const inPit = seen.filter(e => e.position && (e.distance ?? 0) <= PIT_REACH && Math.floor(e.position.x) === feet.x && Math.floor(e.position.z) === feet.z && Math.abs(e.position.y - feet.y) < 2);
+    // (and one in the cell beside it whose box reaches into the pit's: on Dec 1 a sheep the pens' round had let go of
+    // stood in the trench's other cell, and every pillar failed "the block didn't go in under the feet")
+    const half = (name: string) => PIT_HALF_WIDTH[name] ?? 0;
+    const inPit = seen.filter(e => e.position && (e.distance ?? 0) <= PIT_REACH && Math.abs(e.position.y - feet.y) < 2
+      && Math.abs(e.position.x - (feet.x + 0.5)) < 0.5 + half(e.name) && Math.abs(e.position.z - (feet.z + 0.5)) < 0.5 + half(e.name));
     const other = inPit.find(e => !PIT_LIVESTOCK.has(e.name));
     if (other) throw new Error(`a ${other.name} in the pit with it at ${fmt(feet)}: no pillar up`);
     for (const e of inPit) {
