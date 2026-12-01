@@ -433,6 +433,26 @@ test('stock: a trip that found nothing leaves that resource alone for a while', 
   t.deepEqual(stockShort({ ...s, now: s.now + 31 * 60_000 }, w).map(x => x.name), ['coal']);
 });
 
+test('stock: the home\'s own stock is filled to twice its keep, a project\'s need to the need', async (t) => {
+  // live 2026-12-01: topped up to exactly 16 coal, the smelter's fuel had it out for 1 to 4 coal 22 times a day
+  const s = snap(gear());
+  const counts: string[] = [];
+  const run = (w: ReturnType<typeof world>) => stock.run({
+    s, world: w, signal: new AbortController().signal,
+    act: async (tool: string, a: Record<string, unknown> = {}) => { if (tool === 'mine-blocks') counts.push(`${a.block} ${a.count}`); return { ok: true, text: tool === 'mine-blocks' ? 'Mined for 60s.' : 'Home' }; },
+    call: (async () => ({ positions: [] })) as GoalContext['call'],
+    status: async () => ({ inWorld: true, username: 'b', screen: null }),
+    progress: () => undefined, gain: () => undefined
+  } as GoalContext);
+  const stocked = { oak_log: 40, cobblestone: 64, iron_ingot: 20 };
+  const coal = world({ chestItems: { '1,64,0': { ...stocked, coal: 12 } } });
+  t.deepEqual(stockShort(s, coal).map(x => `${x.short} ${x.name}`), ['4 coal']);
+  await run(coal);
+  const sand = world({ chestItems: { '1,64,0': { ...stocked, coal: 30 } }, progress: { done: [], journal: [], need: { sand: 20 } } });
+  await run(sand);
+  t.deepEqual(counts, ['coal_ore,deepslate_coal_ore 16', 'sand 20']);
+});
+
 test('stock no longer walks for sugar_cane, and still does for the rest', async (t) => {
   // live 2026-11-10..12: the stock trip walked out for the enchanting room's cane 30 times, a side picked by the clock
   // ("no sugar_cane within 96 blocks of home north/east/south/west"), every half hour the watchdog let its mark go.

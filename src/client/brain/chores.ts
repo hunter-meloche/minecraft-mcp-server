@@ -1401,8 +1401,12 @@ export const stock: Goal = {
     // Baritone's miner mines nothing in the home area: out of the yard by the nearest gate first, not over the fence
     // to whatever it finds nearest (yardgates.ts)
     await leaveYard(ctx);
-    // as much as the trip's time allows (a build job's whole bill, not a stack at a time)
-    let r = await ctx.act('mine-blocks', { block: t.mine, count: carried + Math.min(t.short, 256), timeoutMs: budget });
+    // as much as the trip's time allows (a build job's whole bill, not a stack at a time). The home's own stock is
+    // filled to twice its keep, not just to it: the smelter burns the coal a few at a time, and topped up to exactly 16
+    // the bot set out for 1 to 4 coal 22 times on Dec 1, each trip 2.5 minutes down to y 26 and back up under the yard
+    // ("short of 4 coal", "Mined for 146.25s: coal x4", then "out from under")
+    const want = Math.min(Math.max(t.short, STOCK.find(x => x.name === t.name)?.want ?? 0), 256);
+    let r = await ctx.act('mine-blocks', { block: t.mine, count: carried + want, timeoutMs: budget });
     ctx.progress(r.text.slice(0, 160));
     // the only logs in sight were its own (the storage house's posts are oak): off to the woods, and mine there
     // (the trip saw "trees" at home, mined nothing, and the storage house stayed 3 logs short all afternoon)
@@ -1410,7 +1414,7 @@ export const stock: Goal = {
       const woods = await toTheWoods(ctx, t.mine.split(','), true);
       if (woods.ok) {
         ctx.progress(woods.text);
-        r = await ctx.act('mine-blocks', { block: t.mine, count: carried + Math.min(t.short, 256), timeoutMs: budget });
+        r = await ctx.act('mine-blocks', { block: t.mine, count: carried + want, timeoutMs: budget });
         ctx.progress(r.text.slice(0, 160));
       }
     }
