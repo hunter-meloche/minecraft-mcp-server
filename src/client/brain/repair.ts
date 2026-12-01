@@ -116,25 +116,31 @@ export function repairGoal(rt: ClientRuntime): Goal {
       // cell put back in vain twice: that is left alone, and nothing is fetched for it)
       const fails = ctx.world.repairFails ?? {};
       const fenceTodo = fencePlan?.restore.filter(r => (fails[key(r.at)] ?? 0) < 2) ?? [];
+      // the same for a block near home put back in vain twice: left out before anything is fetched for it. Live on
+      // Dec 1 every round took 2 oak fences and a lantern out of the chests for six such cells, then put back none
+      // ("6 block(s) to put back", "got 2 oak_fence ready", "put back 0/6"), five rounds in three hours
+      const restoreTodo = plan.restore.filter(r => (fails[key(r.at)] ?? 0) < 2);
+      const givenUp = plan.restore.length - restoreTodo.length;
       const ground = ring && fenceTodo.length ? await fenceGround(ctx, ring, fenceTodo) : undefined;
       const taken = (plan.occupied ? `; ${plan.occupied} cell(s) hold another block now (left alone)` : '')
+        + (givenUp ? `; ${givenUp} left alone (put back in vain twice)` : '')
         + (waits.length ? `; ${waits.map(r => `${r.item} at ${key(r.at)}`).join(', ')} not put back yet: a villager is on its way` : '');
       const lost = plan.lost.length
         ? `; not put back: ${plan.lost.slice(0, 5).map(l => `${l.state.replace(/\[.*$/, '')} at ${key(l.at)} (${l.why})`).join(', ')}` : '';
       // a whole fence is counted with the rest; one with a hole says so in its own words, after the rest
       const fenceDue = !!(fencePlan && (fencePlan.restore.length || fencePlan.lost.length || fencePlan.occupied));
       const checked = built.length + (fenceDue ? 0 : ringBuilt.length);
-      const nearText = !checked ? '' : `${plan.lost.length || waits.length ? 'missing blocks' : `all ${checked} built blocks checked, none missing`}${lost}${taken}`;
+      const nearText = !checked ? '' : `${plan.lost.length || waits.length || givenUp ? 'missing blocks' : `all ${checked} built blocks checked, none missing`}${lost}${taken}`;
       const both = (...parts: string[]) => parts.filter(Boolean).join('; ');
-      if (!plan.restore.length && !fenceTodo.length) return fenceDue ? both(nearText, await mendFence(ctx, rt, ring!, fencePlan!, ground, new Map())) : nearText;
-      if (plan.restore.length) ctx.progress(`${plan.restore.length} block(s) to put back`);
+      if (!restoreTodo.length && !fenceTodo.length) return fenceDue ? both(nearText, await mendFence(ctx, rt, ring!, fencePlan!, ground, new Map())) : nearText;
+      if (restoreTodo.length) ctx.progress(`${restoreTodo.length} block(s) to put back`);
 
       // what's needed, carried or fetched from the home chests
       const inv = await ctx.call<{ items: { name: string; count: number; slot: number }[] }>('inventory');
       const have = new Map<string, number>();
       for (const i of inv.items) have.set(i.name, (have.get(i.name) ?? 0) + i.count);
       const need = new Map<string, number>();
-      for (const r of [...plan.restore, ...fenceTodo]) need.set(r.item, (need.get(r.item) ?? 0) + 1);
+      for (const r of [...restoreTodo, ...fenceTodo]) need.set(r.item, (need.get(r.item) ?? 0) + 1);
       // the fill under the fence: dirt, as much as a run puts down at most
       const fillWant = ground?.cells ? Math.min(ground.cells, FILL_MAX) : 0;
       if (fillWant) need.set('dirt', (need.get('dirt') ?? 0) + fillWant);
@@ -160,10 +166,9 @@ export function repairGoal(rt: ClientRuntime): Goal {
       let restored = 0;
       const noItem = new Map<string, number>();
       const failed: string[] = [];
-      // a cell put back in vain two days running (buried fill out of reach, say) is left alone from then on
+      // a cell put back in vain two days running (buried fill out of reach, say) is left alone from then on (restoreTodo)
       const tries = (ctx.world.repairFails ??= {});
-      for (const r of plan.restore) {
-        if ((tries[key(r.at)] ?? 0) >= 2) continue;
+      for (const r of restoreTodo) {
         if ((have.get(r.item) ?? 0) <= 0) { noItem.set(r.item, (noItem.get(r.item) ?? 0) + 1); continue; }
         const why = await rt.restoreBlock(r.at, r.item, r.facing);
         if (why) {
@@ -178,7 +183,7 @@ export function repairGoal(rt: ClientRuntime): Goal {
       }
       const missing = noItem.size ? `; no ${[...noItem].map(([n, c]) => `${n} (x${c})`).join(', ')} to put back` : '';
       const couldnt = failed.length ? `; couldn't place ${failed.slice(0, 5).join('; ')}` : '';
-      const out = plan.restore.length ? `put back ${restored}/${plan.restore.length} missing block(s)${missing}${couldnt}${lost}${taken}` : nearText;
+      const out = restoreTodo.length ? `put back ${restored}/${restoreTodo.length} missing block(s)${missing}${couldnt}${lost}${taken}` : nearText;
       // the fence last: its walk goes out along the yard and ends with the walk home
       if (!fenceDue) return out;
       const mended = await mendFence(ctx, rt, ring!, fencePlan!, ground, have);

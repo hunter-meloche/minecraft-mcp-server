@@ -331,6 +331,21 @@ test('repair: nothing is done to a whole fence; the round reads it with the rest
   t.deepEqual([h.f.placed, h.f.walks], [[], []]);
 });
 
+test('repair: a block near home put back in vain twice is left out before anything is fetched for it (live Dec 1)', async (t) => {
+  // live: six such cells, and every round took 2 oak fences and a lantern out of the chests, then put back 0/6
+  const h = homestead({ inventory: { torch: 4 } });
+  h.f.set(at(-549, 64, 2190), 'air');
+  const world = memory();
+  world.repairFails = { '-549,64,2190': 2 };
+  world.chestItems = { '-551,63,2181': { oak_planks: 10 } };
+  const r = await repairGoal(h.rt).run(ctxFor(h, world));
+  t.is(r, 'missing blocks; 1 left alone (put back in vain twice)');
+  t.is(world.chestItems['-551,63,2181'].oak_planks, 10, 'nothing taken out of the chests');
+  t.false(h.f.progress.some(p => /to put back|ready/.test(p)), h.f.progress.join(' | '));
+  t.deepEqual([...new Set(h.f.calls.map(c => c.m))], ['world.region']);
+  t.deepEqual([h.f.placed, h.f.walks], [[], []]);
+});
+
 test('repair: the homestead\'s bed gone (live Nov 15, with a door): its two cells go to the bed goal, which puts the chest\'s bed back by day', async (t) => {
   const h = homestead();
   const foot = at(-537, 63, 2192), head = at(-537, 63, 2193);
