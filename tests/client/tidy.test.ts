@@ -1,6 +1,6 @@
 import test from 'ava';
 import { baseline, doorways, standSpots, strays, tidyBox } from '../../src/client/structures/tidy.js';
-import { doorwayCells, portalFence, strayCells, tidyGoal, yardFence, type YardFence } from '../../src/client/brain/tidy.js';
+import { doorwayCells, penFences, portalFence, strayCells, tidyGoal, yardFence, type YardFence } from '../../src/client/brain/tidy.js';
 import { yardRing } from '../../src/client/brain/fence.js';
 import type { Pos } from '../../src/client/brain/memory.js';
 import { ringReady } from '../../src/client/brain/villagerwalk.js';
@@ -184,4 +184,42 @@ test('the tidy round digs scaffold from the portal\'s ring and leaves the ring a
   const clean = yard({ crossings: false });
   t.is(await tidyGoal({ builtNear: (c: Pos, r: number) => [...clean.protection.keys()].map(cell).filter(b => Math.hypot(b.x - c.x, b.z - c.z) <= r).map(b => ({ at: b })) } as unknown as ClientRuntime)
     .run({ ...clean.ctx, s: clean.look({ timeOfDay: 9000 }) }), 'the lawn is clear');
+});
+
+// ---- the pens' fences (penFences): live on Dec 2 a gravel inside the sheep pen against its west fence at
+// (-541, 63, 2200) let every sheep led in hop out again, and the round left it be as by a build of the bot's
+
+test('penFences: each pen\'s footprint as a ring; a block against a pen\'s fence inside or out is a way over it', t => {
+  const p = yard();
+  t.deepEqual(penFences(p.world).sort((a, b) => a.x1 - b.x1), [
+    { x1: -558, z1: 2165, x2: -552, z2: 2171, y: 62 },
+    { x1: -542, z1: 2196, x2: -536, z2: 2202, y: 62 }
+  ]);
+  const l = looks(p);
+  const sheep = penFences(p.world).find(r => r.x1 === -542)!;
+  const pens: YardFence[] = [{ ring: sheep, fence: yardFence(l.built, l.at, sheep), at: l.at, pen: true }];
+  t.true(pens[0].fence.has('-542,63,2200') && pens[0].fence.has('-539,63,2196'), 'its posts and its gate');
+  const gravel = cluster([[-541, 63, 2200]], 'gravel');
+  // by the pen's fence alone, a build of the bot's: left be, as it was every day
+  t.deepEqual(strayCells([gravel], 62, l.set, l.fence, undefined, l.inner), []);
+  t.deepEqual(strayCells([gravel], 62, l.set, l.fence, undefined, [...l.inner, ...pens]), [{ x: -541, y: 63, z: 2200, pen: true }]);
+  // outside the pen against it the same; the fence's own line where a post is gone is never dug
+  t.deepEqual(strayCells([cluster([[-543, 63, 2199]])], 62, l.set, l.fence, undefined, pens).map(key), ['-543,63,2199']);
+  t.deepEqual(strayCells([cluster([[-542, 63, 2199], [-542, 64, 2199]])], 62, l.set, l.fence, undefined, pens).map(key), ['-542,64,2199']);
+  // a stray in the middle of the pen, by no post: by nothing, it goes as ever (not marked as by the fence)
+  t.deepEqual(strayCells([cluster([[-539, 63, 2199]], 'gravel')], 62, l.set, l.fence, undefined, pens), [{ x: -539, y: 63, z: 2199 }]);
+});
+
+test('the tidy round digs the gravel out of the sheep pen by its fence, and leaves the pen whole', async t => {
+  const p = yard({ crossings: false });
+  p.set({ x: -541, y: 63, z: 2200 }, 'gravel');
+  const rt = {
+    builtNear: (c: Pos, r: number) => [...p.protection.keys()].map(cell).filter(b => Math.hypot(b.x - c.x, b.z - c.z) <= r).map(b => ({ at: b }))
+  } as unknown as ClientRuntime;
+  const text = await tidyGoal(rt).run({ ...p.ctx, s: p.look({ timeOfDay: 9000 }) });
+  t.is(text, 'cleared 1 of 1 stray block(s) (1 against a pen\'s fence)');
+  t.is(p.get({ x: -541, y: 63, z: 2200 }), 'air');
+  t.deepEqual(p.changed.map(c => [c.how, key(c.at)]), [['dug', '-541,63,2200']]);
+  t.regex(p.get({ x: -542, y: 63, z: 2200 }), /^oak_fence/);
+  t.deepEqual(p.broke, []);
 });

@@ -66,6 +66,8 @@ export interface YardFence {
   fence: Set<string>;
   /** the block standing at a cell, as the round read it ('' where it read none) */
   at: (p: Pos) => string;
+  /** a pen's fence (penFences), not the portal's ring: only what the round says of it differs */
+  pen?: true;
 }
 
 /**
@@ -95,6 +97,20 @@ export function portalFence(world: WorldMemory): FenceRing | undefined {
 }
 
 /**
+ * The fences round the bot's pens (the zones `pen:cow`, `pen:sheep`: each pen's footprint, its fence on the edge) as
+ * rings, for the round to keep as it keeps the portal's: a block against a pen's fence, inside or out, is a step over
+ * it. Live on Dec 2 a gravel stood inside the sheep pen against its west fence at (-541, 63, 2200), the pen's only
+ * stray: a sheep on it hops the fence. Since Nov 30 every sheep led in was "in the pen, but out again as the bot left"
+ * (5 a day; 622 pens rounds read "0 sheep in the pen", a lead lost on most fetches), and the round left the gravel be
+ * every day, as by a build of the bot's: the pen's own fence.
+ */
+export function penFences(world: WorldMemory): FenceRing[] {
+  return Object.entries(world.zones ?? {}).filter(([k]) => /^pen:[a-z_]+$/.test(k)).map(([, zs]) => zs.at(-1))
+    .filter((z): z is NonNullable<typeof z> => !!z && !!z.width && !!z.length && z.width >= 3 && z.length >= 3)
+    .map(z => ({ x1: z.x, z1: z.z, x2: z.x + z.width! - 1, z2: z.z + z.length! - 1, y: z.y }));
+}
+
+/**
  * The cells of the clusters to clear: small, scaffold kinds only, above `groundY`, and clear of built blocks.
  *
  * Against the yard fence (`yard`: a cell within one of its posts, gates or their torches, and none further than one
@@ -113,21 +129,22 @@ export function portalFence(world: WorldMemory): FenceRing | undefined {
  * in its `doorways` (doorwayCells) go, unless something stands on or hangs from them.
  *
  * `inner`: the fences that stand inside the yard and are to be kept as the yard's is (the ring round the Nether
- * portal, portalFence), each as a YardFence. A cluster against one goes by the same rule (marked `ring`), with two
+ * portal, portalFence; the pens', penFences), each as a YardFence. A cluster against one goes by the same rule (marked
+ * `ring`, or `pen` for a pen's), with two
  * differences: it may lie either side of that fence, both being the yard's own lawn, as long as it keeps to the yard as
  * above; and what the ring stands round shelters none of it (the portal's frame is two cells from the ring's long
  * sides: every step over them is "by a build of the bot's", and would be left for good). The cells of every fence
  * known here are fence to each other: the portal ring's west side runs right beside the yard's west fence.
  */
 export function strayCells(clusters: Cluster[], groundY: number, built: Set<string>, yard?: YardFence, doorways?: Set<string>,
-  inner: YardFence[] = []): (Pos & { fence?: true; ring?: true })[] {
+  inner: YardFence[] = []): (Pos & { fence?: true; ring?: true; pen?: true })[] {
   const by = (p: Pos, hit: (q: Pos) => boolean) => {
     for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
       if (hit({ x: p.x + dx, y: p.y + dy, z: p.z + dz })) return true;
     }
     return false;
   };
-  const out: (Pos & { fence?: true; ring?: true })[] = [];
+  const out: (Pos & { fence?: true; ring?: true; pen?: true })[] = [];
   const inRing = (p: Pos) => !!yard && p.x > yard.ring.x1 && p.x < yard.ring.x2 && p.z > yard.ring.z1 && p.z < yard.ring.z2;
   const fences = [...(yard ? [yard] : []), ...inner];
   const ofAFence = (q: Pos) => fences.some(f => f.fence.has(key(q)));
@@ -162,7 +179,7 @@ export function strayCells(clusters: Cluster[], groundY: number, built: Set<stri
       } else dig = cells;
     }
     // top down, so nothing is left hanging and the bot never digs the block it stands on first
-    const mark = !fence ? {} : fence === yard ? { fence: true as const } : { ring: true as const };
+    const mark = !fence ? {} : fence === yard ? { fence: true as const } : fence.pen ? { pen: true as const } : { ring: true as const };
     out.push(...dig.sort((a, b) => b.y - a.y).map(({ x, y, z }) => ({ x, y, z, ...mark })));
   }
   return out;
@@ -531,7 +548,11 @@ export function tidyGoal(rt: ClientRuntime): Goal {
       const fence = ring && { ring, fence: yardFence(builtList.map(b => b.at), at, ring), at };
       // the portal's own ring: scaffold against it is a way over it as against the yard's, and its gate is no doorway
       const portal = portalFence(ctx.world);
-      const inner = portal ? [{ ring: portal, fence: yardFence(builtList.map(b => b.at), at, portal), at }] : [];
+      // and the pens' fences: a block against one is a way over it, for what the pen holds (penFences)
+      const inner: YardFence[] = [
+        ...(portal ? [{ ring: portal, fence: yardFence(builtList.map(b => b.at), at, portal), at }] : []),
+        ...penFences(ctx.world).map(r => ({ ring: r, fence: yardFence(builtList.map(b => b.at), at, r), at, pen: true as const }))
+      ];
       const rings = [yard, ...(ring ? [ring] : []), ...(portal ? [portal] : []), ...(ctx.world.fenceMove ? [ctx.world.fenceMove.old] : [])];
       const doorways = doorwayCells(builtList.map(b => b.at), at, rings);
       const cells = strayCells(r.placed, yard.y, built, fence, doorways, inner).filter(c => mayTidy(ctx.world, c, doorways)).slice(0, 40);
@@ -541,17 +562,17 @@ export function tidyGoal(rt: ClientRuntime): Goal {
       const todo = cells.filter(c => (tries[key(c)] ?? 0) < TRIES);
       if (!todo.length) return said(`${cells.length} stray block(s) out of reach on foot: left be`);
       const gone = new Set<string>();
-      let dug = 0, byFence = 0, byRing = 0;
+      let dug = 0, byFence = 0, byRing = 0, byPen = 0;
       for (const c of todo) {
         if (ctx.signal.aborted) break;
         const k = key(c);
         // only the cell's place: digByHand hands what it is given on to the bridge (never from in the hall or its lock)
         const why = await digByHand(ctx, blocks, box, { x: c.x, y: c.y, z: c.z }, here, gone, p => inHallOrLock(ctx.world, p));
-        if (!why) { dug++; if (c.fence) byFence++; if (c.ring) byRing++; gone.add(k); delete tries[k]; } else tries[k] = (tries[k] ?? 0) + 1;
+        if (!why) { dug++; if (c.fence) byFence++; if (c.ring) byRing++; if (c.pen) byPen++; gone.add(k); delete tries[k]; } else tries[k] = (tries[k] ?? 0) + 1;
       }
       // forget strays that are gone (dug, or taken down by someone else); the fluid's are the sweep's own
       for (const k of Object.keys(tries)) if (!k.startsWith('fluid:') && !cells.some(c => key(c) === k)) delete tries[k];
-      const by = [byFence ? `${byFence} against the yard fence` : '', byRing ? `${byRing} against the portal's ring` : ''].filter(Boolean).join(', ');
+      const by = [byFence ? `${byFence} against the yard fence` : '', byRing ? `${byRing} against the portal's ring` : '', byPen ? `${byPen} against a pen's fence` : ''].filter(Boolean).join(', ');
       return said(`cleared ${dug} of ${todo.length} stray block(s)${by ? ` (${by})` : ''}${todo.length < cells.length ? ` (${cells.length - todo.length} out of reach, left be)` : ''}`);
     }
   };
