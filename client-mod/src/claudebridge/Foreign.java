@@ -276,6 +276,19 @@ public final class Foreign {
         return out;
     }
 
+    /**
+     * Within `radius` of a build on the surface, across the ground and on its levels: the reach of typesNear, where
+     * Baritone may break none of the kinds in it (Protection.byNoBuild keeps the miner's targets out of it).
+     */
+    static boolean nearSurface(BlockPos p, int radius) {
+        for (Zone z : here().zones) {
+            if (!z.surface || z.flatDistance(p.getX(), p.getZ()) > radius) continue;
+            if (p.getY() < z.y1 - radius || p.getY() > z.y2 + radius) continue;
+            return true;
+        }
+        return false;
+    }
+
     /** How far the nearest build on the surface is, in a straight line (Infinity with none). */
     static double nearest(BlockPos me) {
         double best = Double.POSITIVE_INFINITY;

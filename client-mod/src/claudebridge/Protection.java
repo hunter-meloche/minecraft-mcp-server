@@ -212,11 +212,33 @@ public final class Protection {
         // (the miner prunes on its own thread too, and reads the world there as this does; a chunk not loaded is kept:
         // the yard's chunks load long before the bot comes near it)
         List<BlockPos> kept = mineTargets(locs, p -> level.isLoaded(p) ? level.getBlockState(p).getBlock() : null);
-        if (kept != locs && System.currentTimeMillis() - mineSaid > 60_000) {
+        List<BlockPos> clear = byNoBuild(kept, RADIUS);
+        if (clear != locs && System.currentTimeMillis() - mineSaid > 60_000) {
             mineSaid = System.currentTimeMillis();
-            System.out.println("[claudebridge] mine: " + (locs.size() - kept.size()) + " target(s) in the home zone's column left out");
+            System.out.println("[claudebridge] mine: " + (locs.size() - kept.size()) + " target(s) in the home zone's column, "
+                + (kept.size() - clear.size()) + " by someone's build left out");
         }
-        return kept;
+        return clear;
+    }
+
+    /**
+     * The targets more than `radius` from anyone's build on the surface (Foreign.nearSurface); the list itself when
+     * nothing comes off. There Baritone may break no kind the build's box holds (typesNear: its stone and dirt with the
+     * rest) and places nothing within FOREIGN_NO_PLACE of it, so the ore was the only thing it could dig: it followed a
+     * vein down and could neither dig nor pillar its way back up. Live on Dec 2 (15:12Z) a surface coal run mined a coal
+     * vein 6 deep beside two chests at (-610, 59, 2180) and (-607, 59, 2177), and stood at the bottom at
+     * (-615, 58, 2190) in a pocket of 7 cells of the vein: every walk home "Stopped 67 blocks from home ... after 1s"
+     * (a path map of 12 nodes), shelter and idle failed for hours, a LOOP every 20 minutes.
+     */
+    static List<BlockPos> byNoBuild(List<BlockPos> locs, int radius) {
+        List<BlockPos> kept = null;
+        for (int i = 0; i < locs.size(); i++) {
+            BlockPos p = locs.get(i);
+            boolean off = Foreign.nearSurface(p, radius);
+            if (off && kept == null) kept = new ArrayList<>(locs.subList(0, i));
+            else if (!off && kept != null) kept.add(p);
+        }
+        return kept == null ? locs : kept;
     }
 
     /**
