@@ -121,6 +121,8 @@ public final class Hazards {
         if (player == null || ClaudeBridge.server == null) return false; // no bridge (no token): a plain client
         // a click on a bed outside the overworld, with anything in hand or none (it explodes): whoever clicks, never
         if (hit != null && refuseBed(Minecraft.getInstance(), hit)) return true;
+        // a click on a fence while an animal is on the bot's lead, with anything in hand or none (it ties them there)
+        if (hit != null && refuseFence(Minecraft.getInstance(), player, hit)) return true;
         ItemStack st = player.getItemInHand(hand);
         if (st.isEmpty()) return false;
         String item = Names.item(st);
@@ -146,6 +148,32 @@ public final class Hazards {
         if (NOTED.add("bed|" + who)) System.out.println("[claudebridge] guard: refused a click on a bed (" + who + "): " + why);
         return true;
     }
+
+    /**
+     * A click on a fence while the bot leads an animal: the game ties every mob on the player's lead to a knot on that
+     * post (FenceBlock's use, whatever is in hand), whatever the click was for, and the bot never ties anything on
+     * purpose. Baritone opens a door or gate by a right click on its crosshair, and a fence post beside it takes the
+     * click. On Dec 2 the pens' sheep left on the bot's lead (its "let go ... the lead not found where it fell") were so
+     * tied: two to the sheep pen's fence by its gate at (-540, 63, 2196), three to a stray fence post inside the old
+     * storage cabin's door at (-550, 64, 2185). Those three filled the cabin, one in the doorway's inner cell, and held the
+     * bot there 2.5 hours (every walk out "timed out after 60s. Stopped at (-549, 63, 2185)", nights awake); tied, every
+     * sheep near home read as someone's, so the pens lured none. Refused, the click does nothing, as a missed click.
+     */
+    private static boolean refuseFence(Minecraft mc, Player player, BlockHitResult hit) {
+        if (mc.level == null || !(mc.level.getBlockState(hit.getBlockPos()).getBlock() instanceof net.minecraft.world.level.block.FenceBlock)) return false;
+        int led = mc.level.getEntitiesOfClass(net.minecraft.world.entity.Entity.class, player.getBoundingBox().inflate(LEAD_REACH),
+            e -> e instanceof net.minecraft.world.entity.Leashable l && l.getLeashHolder() == player).size();
+        if (led == 0) return false;
+        String who = who();
+        if (NOTED.add("fence|" + who)) {
+            System.out.println("[claudebridge] guard: refused a click on the fence at " + hit.getBlockPos().toShortString() + " (" + who
+                + "): it would tie the " + led + " animal(s) on the bot's lead there");
+        }
+        return true;
+    }
+
+    /** How far round the bot an animal on its lead is looked for: a lead snaps past 10 (12 with the box's reach). */
+    private static final double LEAD_REACH = 12;
 
     /** A refusal's kind for the log: the item, who, and why, whatever block it was (the reason's last parenthesis). */
     static String noteKind(String item, String who, String why) {
