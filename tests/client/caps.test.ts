@@ -2,7 +2,7 @@ import test from 'ava';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { CROP_DUMP_WAIT_MS, FARM_PICKUP, atCaps, farm, larderFull, mineDrops, putAway, stash, stashKeep, stashList } from '../../src/client/brain/chores.js';
+import { CROP_DUMP_WAIT_MS, DUMP_TICK_RANGE, FARM_PICKUP, ageCropDump, atCaps, farm, larderFull, mineDrops, putAway, stash, stashKeep, stashList } from '../../src/client/brain/chores.js';
 import { caneRound } from '../../src/client/brain/cane.js';
 import { DUG, FOOD_CARRY, GLUT, pockets } from '../../src/client/brain/pockets.js';
 import { Brain } from '../../src/client/brain/brain.js';
@@ -263,6 +263,42 @@ test('the farm round waits 5 minutes after the stash threw seeds or crops at the
   t.is(w2.cropDumpAt, undefined);
   t.is(farm.wants(snap(kit(), { now: s2.now + 60_000 }), w2), 'daily round: the farm');
   t.true(FARM_PICKUP.has('wheat_seeds') && !FARM_PICKUP.has('cobbled_deepslate'));
+});
+
+test('the farm\'s wait after a crop dump stands still while the bot is out of the dump spot\'s ticking range: the items there do not age (Dec 2: thrown, off to a deep mine 300 out, the farm 6 min later picked up 170 junk)', async (t) => {
+  const items = [...kit(), { slot: 9, name: 'carrot', count: 64 }, { slot: 10, name: 'carrot', count: 64 }, { slot: 11, name: 'carrot', count: 4 }];
+  const w = farmWorld(STORED);
+  const s = snap(items);
+  const r = await putAway(game(items, STORED).ctx(s, w), s, stashKeep(w));
+  t.is(r.dropped, 68);
+  const at = w.cropDumpAt!;
+  const spot = w.cropDumpSpot!;
+  t.truthy(spot);
+  // the brain's ticks, 5 s apart: 30 s by the dump, 5.5 min at a mine 300 out, then home again
+  let now = at;
+  const tick = (over: Partial<Snapshot>) => { now += 5000; ageCropDump(w, snap(kit(), { now, ...over })); };
+  for (let i = 0; i < 6; i++) tick({});
+  const mine = { x: spot.x + 300, y: -22, z: spot.z };
+  for (let i = 0; i < 66; i++) tick({ position: mine });
+  // by the clock the wait has run out, but the items aged only 30 s of it: the farm still waits
+  t.true(now - at >= CROP_DUMP_WAIT_MS);
+  t.is(farm.wants(snap(kit(), { now }), w), null);
+  t.is(w.cropDumpAt, at + 66 * 5000);
+  // the Nether stops it as well; near the spot (inside the range) it runs
+  for (let i = 0; i < 12; i++) tick({ dimension: 'the_nether' });
+  t.is(w.cropDumpAt, at + 78 * 5000);
+  const near = { x: spot.x + DUMP_TICK_RANGE - 1, y: 64, z: spot.z };
+  while (now - w.cropDumpAt! < CROP_DUMP_WAIT_MS) tick({ position: near });
+  t.is(w.cropDumpAt, at + 78 * 5000);
+  t.is(farm.wants(snap(kit(), { now }), w), 'daily round: the farm');
+  // once run out it is let be: the bot walking off later holds nothing
+  tick({ position: mine });
+  t.is(w.cropDumpSpot, undefined);
+  t.is(w.cropDumpAt, at + 78 * 5000);
+  // a long gap between ticks (a restart) is not taken as time away
+  const w2 = farmWorld(STORED, { cropDumpAt: NOW, cropDumpSeen: NOW, cropDumpSpot: { x: 0, z: 0 } });
+  ageCropDump(w2, snap(kit(), { now: NOW + 3 * MIN, position: mine }));
+  t.is(w2.cropDumpAt, NOW);
 });
 
 test('the farm due in the yard beyond 10 of home (by the bed) is not "away": a goal on an ordinary hold leads the idle line, as before the farm had a gate', t => {

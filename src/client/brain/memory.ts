@@ -132,6 +132,9 @@ export interface WorldMemory {
   dumpMissed?: Record<string, number>;
   /** when the stash last threw something the farm's Baritone walks to at the dump spot (chores.ts FARM_PICKUP) */
   cropDumpAt?: number;
+  /** where it threw them (the dump spot), and the brain tick that last aged that wait (chores.ts ageCropDump) */
+  cropDumpSpot?: { x: number; z: number };
+  cropDumpSeen?: number;
   /** the long game: milestones done, the one in hand, its journal */
   progress?: import('./progress.js').ProgressMemory;
   /** places the projects made: storage, plots, pens, tree farm, mine entrance ... (kind -> boxes or points) */

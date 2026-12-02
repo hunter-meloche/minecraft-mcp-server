@@ -50,7 +50,7 @@ import { breakOut, fromGate, nearHome, onHomeLevel, returnIdle, shelterGoal, wak
 import { outFromUnder, outOfPit } from './underyard.js';
 import { outOfPocketGoal } from './pocket.js';
 import { cook, food, larder, recoverGoal, retreat } from './food.js';
-import { farm, furnaceLine, kit, lights, packOres, smelt, sortStorage, stash, stock } from './chores.js';
+import { ageCropDump, farm, furnaceLine, kit, lights, packOres, smelt, sortStorage, stash, stock } from './chores.js';
 import { repairGoal } from './repair.js';
 import { readBox } from './milestones.js';
 import { projectGoal } from './project.js';
@@ -546,6 +546,8 @@ export class Brain {
       await this.discover(s, world);
       this.countDay(s);
       this.walked(s, world);
+      // what the stash threw at the dump spot ages only while the bot is near it (the farm round waits on it)
+      ageCropDump(world, s);
       // the home zone is the yard as it grows (its rectangle; the game client keeps a margin round it), with the pens'
       // fence rings: Baritone's paths place nothing by those either (the client mod's band, Protection.java)
       if (world.yard && s.home) {

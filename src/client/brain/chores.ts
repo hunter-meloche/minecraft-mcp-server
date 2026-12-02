@@ -628,7 +628,10 @@ export async function putAway(ctx: GoalContext, s: Snapshot, keep: StashOptions)
         const m = /^Dropped (\d+)/.exec(r.text);
         if (m) dropped += Number(m[1]);
         // (the farm round waits until it has despawned: FARM_PICKUP; the clock as the throw is made, not the run's start)
-        if (m && Number(m[1]) > 0 && FARM_PICKUP.has(e.name)) world.cropDumpAt = s.now + (Date.now() - began);
+        if (m && Number(m[1]) > 0 && FARM_PICKUP.has(e.name)) {
+          world.cropDumpAt = world.cropDumpSeen = s.now + (Date.now() - began);
+          if (dumpAt) world.cropDumpSpot = { x: dumpAt.x, z: dumpAt.z };
+        }
       }
     } else {
       note = 'no dump spot outside the fence it could get to';
@@ -1527,6 +1530,32 @@ export const DUMP_MISS_MS = 24 * 60 * MINUTE;
 export const FARM_PICKUP = new Set(['wheat_seeds', 'wheat', 'beetroot_seeds', 'beetroot', 'melon_seeds', 'melon_slice', 'melon',
   'pumpkin_seeds', 'pumpkin', 'potato', 'carrot', 'nether_wart', 'cocoa_beans', 'sugar_cane', 'bamboo']);
 export const CROP_DUMP_WAIT_MS = 5 * MINUTE + 30_000;
+/**
+ * How near the dump spot the bot must be for what lies there to age: a dropped item counts its 6000 ticks only while
+ * its chunk is ticked, within the server's simulation distance of a player (8 chunks here, under vanilla's 10: the
+ * yard's far dump spot lies about 100 from the bed). Out of that, or in the Nether, the farm's wait stands still.
+ */
+export const DUMP_TICK_RANGE = 128;
+
+/**
+ * Called each brain tick (5 s apart): the farm's wait after a crop dump (CROP_DUMP_WAIT_MS) runs only while the bot is
+ * near enough the dump spot for the items there to age. On Dec 2 (01:52Z) the stash threw 225 junk there with its
+ * seeds, the bot went straight off to its deep mine 300 out, and the farm round that came 6 min later, the wait run
+ * out by the clock, walked out for the seeds and picked up 103 cobbled_deepslate, 40 tuff, 12 gravel and 11 andesite
+ * of it; back in the pockets, 31/36, for the stash to throw again.
+ */
+export function ageCropDump(world: WorldMemory, s: Snapshot): void {
+  const at = world.cropDumpAt, spot = world.cropDumpSpot;
+  if (at === undefined || !spot) return;
+  const last = world.cropDumpSeen ?? s.now;
+  world.cropDumpSeen = s.now;
+  if (s.now - at >= CROP_DUMP_WAIT_MS) { delete world.cropDumpSpot; delete world.cropDumpSeen; return; }
+  const gap = s.now - last;
+  // (a gap over a minute is the brain not ticking, a restart: counted as time near, so the wait cannot hang on it)
+  if (gap <= 0 || gap > MINUTE) return;
+  const away = s.dimension !== 'overworld' || Math.hypot(s.position.x - spot.x, s.position.z - spot.z) > DUMP_TICK_RANGE;
+  if (away) world.cropDumpAt = at + gap;
+}
 
 /** Where to throw junk: 8 out from the middle of the yard's least walked side (heat summed within 6 of each spot). */
 export function dumpSpot(yard: { x1: number; z1: number; x2: number; z2: number; y: number }, heat?: HeatMap): { x: number; y: number; z: number } {
