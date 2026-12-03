@@ -317,6 +317,22 @@ const treeGate = (s: Snapshot, world: WorldMemory): Gate => {
 };
 
 /**
+ * How long after the last log is cut the round waits for the leaves to fall before it picks up their saplings. A leaf
+ * cut off from its trunk decays at a random tick (some 70 s on average, most within 3 min), and the saplings come only
+ * from the leaves: the one pick-up right after the felling found the leaves still up, the next round came 20 min on
+ * and the drops had despawned at 5. From Nov 12 to Dec 3 the plot stood 9 of 12 cells bare, round after round "planted
+ * 0 sapling(s), 9 cell(s) bare" (no sapling in the pockets or the chests), its 3 trees felled and replanted from the
+ * one or two saplings the first pick-up caught. `sleep`: the tests' clock.
+ */
+export const TREE_WAITS: { leafMs: number; sleep?: (ms: number) => Promise<void> } = { leafMs: 120_000 };
+const treeSleep = (signal: AbortSignal, ms: number): Promise<void> => TREE_WAITS.sleep ? TREE_WAITS.sleep(ms) : new Promise<void>((res, rej) => {
+  if (signal.aborted) { rej(new Error('aborted')); return; }
+  const stop = () => { clearTimeout(t); rej(new Error('aborted')); };
+  const t = setTimeout(() => { signal.removeEventListener('abort', stop); res(); }, ms);
+  signal.addEventListener('abort', stop, { once: true });
+});
+
+/**
  * Once a day: fell the grown trees of the tree farm and plant saplings where the trunks stood (the leaves drop more
  * as they decay; a bare cell is planted next round).
  *
@@ -360,6 +376,7 @@ export const treeFarm: Goal = {
       const r = await ctx.act('dig-block', { ...p });
       if (/^Dug/.test(r.text)) { byBaritone++; ctx.gain(1); }
     }
+    const felledAt = Date.now();
     if (cut + byBaritone) await ctx.act('collect-items', { x: box.x + Math.floor(box.width / 2), y: box.y + 1, z: box.z + Math.floor(box.length / 2), radius: 10, timeoutMs: 40_000 }).catch(() => undefined);
     // the scaffold: anything thrown down in the plot above the ground
     // by hand first; what's out of reach (an old pillar's top, left hanging once its foot was dug) goes to Baritone's
@@ -386,9 +403,23 @@ export const treeFarm: Goal = {
     }
     if (left.length) ctx.progress(`scaffold left in the tree farm: ${left.slice(0, 5).join('; ')}`);
     const p = await plantSaplings(ctx, cells);
+    // the saplings are in the leaves, and the leaves fall only once their trunk is gone: wait for them, pick up what
+    // they dropped and plant the cells still bare (see TREE_WAITS)
+    let late = 0;
+    if (cut + byBaritone && p.bare && !ctx.signal.aborted) {
+      ctx.progress(`waiting for the leaves to fall for their saplings (${p.bare} cell(s) bare)`);
+      const waited = await treeSleep(ctx.signal, Math.max(0, TREE_WAITS.leafMs - (Date.now() - felledAt))).then(() => true, () => false);
+      if (waited) {
+        await ctx.act('collect-items', { x: box.x + Math.floor(box.width / 2), y: box.y + 1, z: box.z + Math.floor(box.length / 2), radius: 10, timeoutMs: 40_000 }).catch(() => undefined);
+        const again = await plantSaplings(ctx, cells);
+        late = again.planted;
+        p.planted += again.planted;
+        p.bare = again.bare;
+      }
+    }
     ctx.gain(p.planted);
     return `cut ${cut + byBaritone} log(s)${byBaritone ? ` (${byBaritone} out of reach, by Baritone)` : ''}${high.length - byBaritone > 0 ? `, ${high.length - byBaritone} left` : ''}; ` +
-      `cleared ${cleared} scaffold block(s)${left.length ? `, ${left.length} left` : ''}; planted ${p.planted} sapling(s)${p.bare ? `, ${p.bare} cell(s) bare` : ''}`;
+      `cleared ${cleared} scaffold block(s)${left.length ? `, ${left.length} left` : ''}; planted ${p.planted} sapling(s)${late ? ` (${late} from the fallen leaves)` : ''}${p.bare ? `, ${p.bare} cell(s) bare` : ''}`;
   }
 };
 

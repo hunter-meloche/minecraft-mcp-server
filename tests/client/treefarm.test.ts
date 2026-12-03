@@ -1,5 +1,5 @@
 import test from 'ava';
-import { plotLogs, plotScaffold, treeFarm, treePlot } from '../../src/client/brain/farming.js';
+import { plotLogs, plotScaffold, TREE_WAITS, treeFarm, treePlot } from '../../src/client/brain/farming.js';
 import type { GoalContext, Snapshot } from '../../src/client/brain/goals.js';
 import type { WorldMemory } from '../../src/client/brain/memory.js';
 
@@ -86,4 +86,37 @@ test('the harvest round: cuts by hand what it reaches, leaves the rest to Barito
   t.regex(r, /cleared 8 scaffold block\(s\)/);
   // the out-of-reach top went to Baritone only after the hand pass (no Baritone dig for what the hand reached)
   t.true(acts.filter(a => a === 'dig-block').length <= 3, acts.join(','));
+});
+
+test('the harvest round waits for the felled trees\' leaves to fall and plants the saplings they drop', async (t) => {
+  const { world, read } = plot();
+  const w: WorldMemory = { landmarks: { chests: [], farmland: [] }, leash: 96, zones: { trees: [{ x: 0, y: 62, z: 0, width: 5, length: 5 }], 'trees:sapling': [{ x: 2, y: 63, z: 2 }] } };
+  // no sapling anywhere until the leaves have fallen: the pick-up right after the felling finds none
+  let fallen = false, saplings = 0;
+  const slept: number[] = [];
+  const old = TREE_WAITS.sleep;
+  TREE_WAITS.sleep = async ms => { slept.push(ms); fallen = true; };
+  t.teardown(() => { TREE_WAITS.sleep = old; });
+  const ctx = {
+    s: snap(), world: w, signal: new AbortController().signal, progress: () => undefined, gain: () => undefined, status: async () => ({}) as never,
+    call: async <T>(method: string, p: Record<string, number> = {}): Promise<T> => {
+      if (method === 'world.region') return { blocks: read(p as unknown as Parameters<typeof read>[0]) } as T;
+      if (method === 'dig.here') { world.delete(`${p.x},${p.y},${p.z}`); return { dug: true } as T; }
+      if (method === 'goto') return { arrived: true, at: p } as T;
+      if (method === 'inventory') return { items: saplings ? [{ slot: 1, name: 'oak_sapling', count: saplings }] : [] } as T;
+      throw new Error(`unexpected ${method}`);
+    },
+    act: async (tool: string, args: Record<string, number> = {}) => {
+      if (tool === 'collect-items') { if (fallen) saplings = 2; return { ok: true, text: 'ok' }; }
+      if (tool === 'dig-block') { world.delete(`${args.x},${args.y},${args.z}`); return { ok: true, text: 'Dug' }; }
+      if (tool === 'place-block') { world.set(`${args.x},${args.y},${args.z}`, 'minecraft:oak_sapling'); saplings--; return { ok: true, text: 'Placed oak_sapling' }; }
+      return { ok: true, text: 'ok' };
+    }
+  } as unknown as GoalContext;
+  const r = await treeFarm.run(ctx);
+  t.is(slept.length, 1, r);
+  t.true(slept[0] > 60_000 && slept[0] <= TREE_WAITS.leafMs, String(slept[0]));
+  t.is(world.get('2,63,2'), 'minecraft:oak_sapling', r);
+  t.regex(r, /planted 1 sapling\(s\) \(1 from the fallen leaves\)/);
+  t.notRegex(r, /bare/);
 });
