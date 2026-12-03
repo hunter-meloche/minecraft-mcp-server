@@ -125,6 +125,8 @@ public final class Hazards {
         if (hit != null && refuseFence(Minecraft.getInstance(), player, hit)) return true;
         ItemStack st = player.getItemInHand(hand);
         if (st.isEmpty()) return false;
+        // a block Baritone never puts down, put down by its crosshair click (a gate's or a door's, on the block beside it)
+        if (hit != null && refuseStrayPlace(Minecraft.getInstance(), player, hand, hit, st)) return true;
         String item = Names.item(st);
         if (!isHazard(item)) return false;
         Minecraft mc = Minecraft.getInstance();
@@ -168,6 +170,47 @@ public final class Hazards {
         if (NOTED.add("fence|" + who)) {
             System.out.println("[claudebridge] guard: refused a click on the fence at " + hit.getBlockPos().toShortString() + " (" + who
                 + "): it would tie the " + led + " animal(s) on the bot's lead there");
+        }
+        return true;
+    }
+
+    /**
+     * The rule, pure: why a click of {@code who} with a block in hand is refused, or null. Baritone puts a block down
+     * only as scaffold (its throwaway items, selected first), as its builder's (a schematic) or its farm's (seeds and
+     * crops). Any other block in hand is one the bridge selected for its own place (a job site, a torch, a build's
+     * block) and left there; Baritone's right click on its crosshair, meant for a gate or a door, puts that one down
+     * against whatever the crosshair is on when that is not the gate itself (a block the click is taken by is no
+     * placement, unless sneaking: a sneaking click skips the block's use and goes to the item).
+     */
+    static String strayPlace(String who, boolean blockItem, boolean throwaway, boolean clickTaken, boolean sneaking, boolean buildingOrFarming) {
+        if (!"baritone".equals(who) || !blockItem || throwaway || buildingOrFarming) return null;
+        if (clickTaken && !sneaking) return null;
+        return "a block Baritone never places (not its scaffold, and no build or farm of its own going)";
+    }
+
+    /**
+     * A block Baritone's crosshair click would put down by a gate or a door (strayPlace). On Dec 3 a lectern the villager
+     * hall's reroll put in hand (its put-back refused, "the server did not accept it", or a new one carried in to put
+     * back) went down at the walks through the hall's and the lock's gates: three lecterns stood by them, at
+     * (-557, 63, 2133) and (-557, 64, 2133) by the hall's gate and (-555, 65, 2138) by the lock's, none at the hall's
+     * lectern cell. The librarian kept its job by them with its own lectern dug ("kept its job with the lectern gone"),
+     * so no reroll could be made, and the last put-back found "No lectern in inventory to place". (Nov 29's second
+     * lectern by the hall's gate, at (-557, 63, 2133), is likely the same.) Refused, the click does nothing.
+     */
+    private static boolean refuseStrayPlace(Minecraft mc, Player player, InteractionHand hand, BlockHitResult hit, ItemStack st) {
+        if (mc.level == null || !(st.getItem() instanceof net.minecraft.world.item.BlockItem)) return false;
+        String who = who();
+        if (!"baritone".equals(who)) return false;
+        boolean throwaway = baritone.api.BaritoneAPI.getSettings().acceptableThrowawayItems.value.contains(st.getItem());
+        var b = Processes.baritone();
+        boolean own = b.getBuilderProcess().isActive() || b.getFarmProcess().isActive();
+        String block = Names.block(mc.level.getBlockState(hit.getBlockPos()));
+        String why = strayPlace(who, true, throwaway, hand == InteractionHand.MAIN_HAND && takesClick(block), sneaking(mc, player), own);
+        if (why == null) return false;
+        String item = Names.item(st);
+        if (NOTED.add("place|" + item)) {
+            System.out.println("[claudebridge] guard: refused to put the " + item + " down against the " + block + " at "
+                + hit.getBlockPos().toShortString() + " (" + who + "): " + why);
         }
         return true;
     }
