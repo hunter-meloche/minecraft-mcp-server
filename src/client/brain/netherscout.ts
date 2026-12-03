@@ -7,12 +7,24 @@
  * the setup held a day), and one leg out on foot along one of the eight bearings (nether.ts BEARINGS), the least known
  * first: one never walked before one walked, and of those the one with the fewest sites known that way; then each
  * again in turn, the longest ago first, a day after its last (scoutBearing). The leg:
- * - up to 96 out from its portal along the bearing, within 12 of the bearing's line through the portal (and 8 behind
- *   it at most: the way out of its hut's door may start the other way);
- * - on foot over open ground only: a careful walk (the bridge's goto, nothing broken or placed: no tunnelling, no
- *   bridging over lava, no towers) over the ground read 32 ahead at a time (the chunks near the bot are the loaded
- *   ones), by the barter's rules: no lava or fire within 2, at no drop's edge, 16 from every zone the bridge's scan has
- *   down there (anyone's build: courtesy; a natural fortress or bastion: blazes and brutes), asked again at every look;
+ * - up to 96 out from its portal along the bearing (256 on a bearing it has tunnelled), within 12 of the bearing's line
+ *   through the portal (and 8 behind it at most: the way out of its hut's door may start the other way);
+ * - on foot over open ground: a careful walk (the bridge's goto, nothing broken or placed: no bridging over lava, no
+ *   towers) over the ground read 32 ahead at a time (the chunks near the bot are the loaded ones), by the barter's
+ *   rules: no lava or fire within 2, at no drop's edge, 16 from every zone the bridge's scan has down there (anyone's
+ *   build: courtesy; a natural fortress or bastion: blazes and brutes), asked again at every look;
+ * - where the walk closes (the way on refused by those rules: from Nov 22 every leg closed 0-2 out on the terraces by
+ *   its hut, lava and fire on them and the community's portal's 16 to the east, so no fortress was ever found), a 1x2
+ *   tunnel dug on along the bearing by the debris tunnel's rules (nethertunnel.ts digFault: through netherrack, basalt
+ *   and blackstone only, no lava or fire within 2, nothing that falls over it, a firm floor, 16 from every zone and
+ *   others' portals, off its hut's ground, 2 from cobblestone not its own; each step on a fresh read of the ground round
+ *   it), from the cell furthest out the walk reached into a face of rock: level on along the bearing, a block up or down
+ *   where that will not do, a step across (four in a row at most) where neither will (tunnelChoices); lava the dig bares
+ *   plugged with cobblestone (its own, kept) and that face given up; a step none of those passes for shuts the tunnel.
+ *   Kept in `world.nether.scoutTunnels` (its mouth and its steps), so the next leg along the bearing (an hour after, not
+ *   a day: scoutBearing) walks its own tunnel to the face and digs on, SCOUT_DIG_TRIP blocks a trip at most; where a
+ *   step opens onto ground a walk goes on over, the leg walks on by the rules above, and where that closes again a new
+ *   tunnel sets out (SCOUT_TUNNELS_EACH a bearing, those that broke out aside);
  * - every walk over ground 2 from every drop's edge (KNOCK_GAP) wherever that goes on: the way back is the way out
  *   again, walked blind, and a ghast come by then finds the bot at no edge a fireball's blast could throw it off; by a
  *   drop's edge (a ledge the only way on) only with no ghast watched;
@@ -21,7 +33,8 @@
  *   no drop's edge within 2 meanwhile, and the way on only by one: back as from a danger), looked for between every
  *   4 steps;
  * - turned back once half of what the trip had left as it set foot out of the hut is gone (the way back is the way
- *   out again), at 96, or where the ground goes on no further along the bearing.
+ *   out again, its tunnels' cells among it), at its reach, or where the ground goes on no further along the bearing
+ *   and no tunnel goes on.
  * It reads what it passes into `world.nether.sites`, each with the bearing of the leg that found it (its way leads
  * there): others' builds and the natural fortresses and bastions by the bridge's zones (Foreign's natural flag), the
  * lava lakes of the ground read, the biomes it walks into (the status' biome: a soul sand valley, a crimson or a
@@ -34,8 +47,9 @@
  * A leg is the trip's work once it got LEG_LEAST (24) out, past what the look from its hut read: only then does the
  * trip count for the stages. One turned back before that by a danger (a watched ghast with the way on only by a drop's
  * edge among them) or by its time counts for nothing and leaves the bearing as it was (the next trip tries it again);
- * one whose ground went no further (the cliff its hut is dug into, a lava lake, someone's build across the way) is
- * kept as walked, so the next trip takes the next bearing.
+ * one whose ground went no further (the cliff its hut is dug into, a lava lake, someone's build across the way) and no
+ * tunnel went on is kept as walked, so the next trip takes the next bearing. A tunnel dug on and still open (or broken
+ * out into open ground) is the trip's work too, however far out it got.
  *
  * Coordinates are `nether (x, y, z)` and `overworld (x, y, z)` in the lines, as nether.ts says them. Nothing here is
  * used at the module's top level (worktasks.ts reaches it, and this module reaches most of the brain).
@@ -45,15 +59,19 @@ import type { Pos, WorldMemory } from './memory.js';
 import type { WorkResult } from './work.js';
 import { clock } from './idlelog.js';
 import { homePortal } from './portal.js';
+import type { InventoryItem } from '../tools.js';
 import {
-  BEARINGS, NETHER, WAYPOINTS, barterHold, gameDay, netherOf, noteSites, peekNether, portalCells, type Bearing, type NetherSite, type ScoutLeg
+  BEARINGS, NETHER, PLUGS_KEPT, SCOUT_GAVE_UP, SCOUT_STEP, SCOUT_TUNNELS_EACH, SCOUT_TUNNEL_STEPS, WAYPOINTS, barterHold, gameDay, netherOf, noteSites, peekNether,
+  portalCells, type Bearing, type Heading, type NetherSite, type ScoutLeg, type ScoutTunnel, type ScoutTunnelMemory
 } from './nether.js';
 import { BACK_MS, KNOCK_GAP, LAVA_GAP, backThroughOwn, barterDanger, ghastAbout, ghastWatched, lavaBy, overDrop, toOwnPortal, type Seen } from './netherbarter.js';
+import { HUT_GAP } from './netherquartz.js';
+import { PLUG, digFault, lavaAhead, tunnelOpen, tunnelsFor, type TunnelView } from './nethertunnel.js';
 import { LAKE_MIN, LOOK_RADIUS } from './netherlook.js';
 import { DEBRIS, DEBRIS_DEPTH, DEBRIS_KEPT, DEBRIS_RADIUS, exposedDebrisIn } from './netherdebris.js';
 import {
-  FROM_BUILDS, GONE, SETUP_HEALTH, SETUP_WAITS, blockAt, boxGap, boxOf, fetchSetupKit, footing, inNether, pathOf, readGround, setupShort, stepsFrom,
-  walkAlong, walkFrom, zoneBox, type Box, type Grid, type NetherZone
+  FROM_BUILDS, GONE, SETUP_HEALTH, SETUP_WAITS, blockAt, boxGap, boxOf, cellOf, fetchSetupKit, footing, grow, inNether, pathOf, placedIn, readGround, setOpen, setupShort,
+  stepsFrom, walkAlong, walkFrom, zoneBox, type Box, type Grid, type NetherZone
 } from './nethersetup.js';
 
 const MINUTE = 60_000;
@@ -109,6 +127,29 @@ const PASSED = 48;
 /** Sites kept from one leg: the builds of others nearest the way, the lava lakes nearest it (every natural one seen is kept). */
 const BUILDS_KEPT = 4;
 const LAKES_KEPT = 3;
+/**
+ * How far out a leg goes on a bearing it has tunnelled (its own tunnel walked to the face, the face dug on, the open
+ * ground it breaks out into walked by the leg's rules): the ground near its hut closed every leg 0-2 out from Nov 22 on,
+ * so what lies past it is reached only over days, a trip's tunnel at a time. Still bounded by the trip's time, the way
+ * back kept (the half-time rule), and the leg's corridor.
+ */
+export const SCOUT_FAR = 256;
+/** Blocks of tunnel dug a trip at most (each a fresh read, two digs and a step: some three seconds live). */
+export const SCOUT_DIG_TRIP = 64;
+/**
+ * A bearing whose tunnel's face is open (not shut) is due again this long after its leg, not a day: the face is
+ * where the leg goes on, and the Nether trips' own pace (2 a game day, the probation) and the rung's other work bound it.
+ */
+export const SCOUT_FACE_AGAIN_MS = HOUR;
+/**
+ * The heights its tunnels keep to: over the lava sea (y 31: a tunnel that broke out over its shore would stand at
+ * lava), under the bedrock roof (from y 123).
+ */
+export const SCOUT_TUNNEL_Y = { low: 36, high: 118 } as const;
+/** A new tunnel's mouth keeps this far across (and half as far up and down) from the mouth of one of its bearing shut by what lay ahead. */
+export const MOUTH_GAP = 8;
+/** Steps across its bearing in a row at most (round a pocket of lava or someone's cobblestone ahead). */
+export const SCOUT_ACROSS = 4;
 /** The biomes a leg notes as it walks into them (the status' biome at the bot's feet), and their words. */
 export const SCOUT_BIOMES: Readonly<Record<string, string>> = { soul_sand_valley: 'soul sand valley', crimson_forest: 'crimson forest', warped_forest: 'warped forest' };
 
@@ -144,17 +185,17 @@ export function aheadBox(f: ScoutFrame, from: number, to: number, y: number): Bo
 
 /**
  * The cells a leg may walk and stand on, pure: within CORRIDOR of its bearing's line, from SCOUT_BEHIND behind its
- * portal to SCOUT_REACH out, and by the barter's rules (netherbarter.ts barterGround): FROM_BUILDS (16) from every
+ * portal to SCOUT_REACH out (`reach`: SCOUT_FAR on a bearing it has tunnelled), and by the barter's rules (netherbarter.ts barterGround): FROM_BUILDS (16) from every
  * zone, no lava or fire within LAVA_GAP, at no drop's edge. Each cell judged once on the ground it was read on.
  */
-export function scoutGround(g: Grid, f: ScoutFrame, zones: Box[]): (p: Pos) => boolean {
+export function scoutGround(g: Grid, f: ScoutFrame, zones: Box[], reach = SCOUT_REACH): (p: Pos) => boolean {
   const judged = new Map<string, boolean>();
   return p => {
     const k = cellKey(p);
     let ok = judged.get(k);
     if (ok === undefined) {
       const out = outAlong(f, p);
-      ok = out >= -SCOUT_BEHIND && out <= SCOUT_REACH && offLine(f, p) <= CORRIDOR && !zones.some(z => boxGap(z, cellBox(p)) < FROM_BUILDS) &&
+      ok = out >= -SCOUT_BEHIND && out <= reach && offLine(f, p) <= CORRIDOR && !zones.some(z => boxGap(z, cellBox(p)) < FROM_BUILDS) &&
         !lavaBy(g, p) && !overDrop(g, p);
       judged.set(k, ok);
     }
@@ -170,7 +211,7 @@ export function scoutGround(g: Grid, f: ScoutFrame, zones: Box[]): (p: Pos) => b
  * drop past MAX_DROP all round). Nov 22-23: from 23:28 every leg of four bearings closed 0 or 2 out where it had walked
  * 5 to 21 out on the same ground for four days, and nothing in the lines told which rule had shut it.
  */
-export function closedWhy(g: Grid, f: ScoutFrame, zones: Box[], reach: Map<string, unknown>): string {
+export function closedWhy(g: Grid, f: ScoutFrame, zones: Box[], reach: Map<string, unknown>, far = SCOUT_REACH): string {
   const counts = new Map<string, number>();
   let build: { at: Pos; gap: number } | undefined;
   const seen = new Set<string>();
@@ -183,7 +224,7 @@ export function closedWhy(g: Grid, f: ScoutFrame, zones: Box[], reach: Map<strin
       const out = outAlong(f, q);
       let why: string;
       const near = zones.map(z => ({ z, gap: boxGap(z, cellBox(q)) })).filter(x => x.gap < FROM_BUILDS).sort((a, b) => a.gap - b.gap)[0];
-      if (out < -SCOUT_BEHIND || out > SCOUT_REACH || offLine(f, q) > CORRIDOR) why = 'past its corridor';
+      if (out < -SCOUT_BEHIND || out > far || offLine(f, q) > CORRIDOR) why = 'past its corridor';
       else if (near) {
         why = `within ${FROM_BUILDS} of a build`;
         if (!build || near.gap < build.gap) build = { at: middle(near.z), gap: near.gap };
@@ -263,6 +304,163 @@ export function lakesBy(cells: Set<string>, way: Pos[], past?: { portal: Box; ra
   return out.sort((a, b) => a.off - b.off || b.size - a.size);
 }
 
+// ------------------------------------------------------------------------------------------------ the tunnels
+
+const DIR: Readonly<Record<Heading, readonly [number, number]>> = { n: [0, -1], e: [1, 0], s: [0, 1], w: [-1, 0] };
+const passable = (b: string | null) => { const c = cellOf(b); return c === 'open' || c === 'plant'; };
+const add = (p: Pos, dx: number, dy: number, dz: number): Pos => ({ x: p.x + dx, y: p.y + dy, z: p.z + dz });
+const same = (a: Pos, b: Pos) => a.x === b.x && a.y === b.y && a.z === b.z;
+
+/** A step of a scouting tunnel: its heading across the ground, and a block down (-1), level (0) or up (1). */
+export interface ScoutStep { h: Heading; dy: -1 | 0 | 1 }
+
+/** A step's token in a tunnel's way (nether.ts ScoutTunnel): `n` level, `N` down, `^n` up. */
+export const stepToken = (s: ScoutStep): string => (s.dy < 0 ? s.h.toUpperCase() : s.dy > 0 ? `^${s.h}` : s.h);
+/** The steps of a tunnel's way, pure. */
+export const scoutSteps = (way: string): ScoutStep[] =>
+  (way.match(SCOUT_STEP) ?? []).map(t => (t.startsWith('^') ? { h: t[1] as Heading, dy: 1 as const } : t === t.toUpperCase() ? { h: t.toLowerCase() as Heading, dy: -1 as const } : { h: t as Heading, dy: 0 as const }));
+
+/**
+ * A scouting tunnel's step from a standing cell, pure: the cells it digs (the top first: each then seen from the one
+ * before it) and the cell it ends on. Level: the two ahead (as the debris tunnel's, nethertunnel.ts stepOf). Down: the
+ * three ahead from the head down to the next floor's. Up: the head room over where it stands (the jump's), then the
+ * two over the next cell (its floor kept).
+ */
+export function scoutStepOf(f: Pos, s: ScoutStep): { dig: Pos[]; to: Pos } {
+  const a = add(f, DIR[s.h][0], 0, DIR[s.h][1]);
+  if (s.dy < 0) return { dig: [add(a, 0, 1, 0), a, add(a, 0, -1, 0)], to: add(a, 0, -1, 0) };
+  if (s.dy > 0) return { dig: [add(f, 0, 2, 0), add(a, 0, 2, 0), add(a, 0, 1, 0)], to: add(a, 0, 1, 0) };
+  return { dig: [add(a, 0, 1, 0), a], to: a };
+}
+
+/** The standing cells of a scouting tunnel, pure: its start, then where each step of its way ends. */
+export function scoutTunnelCells(t: Pick<ScoutTunnel, 'start' | 'way'>): Pos[] {
+  const out = [{ ...t.start }];
+  for (const s of scoutSteps(t.way)) out.push(scoutStepOf(out[out.length - 1], s).to);
+  return out;
+}
+/** Where a scouting tunnel goes on from: its last standing cell. */
+export const faceOf = (t: Pick<ScoutTunnel, 'start' | 'way'>): Pos => scoutTunnelCells(t).at(-1)!;
+
+/** The open cells of scouting tunnels, pure: every standing cell, the head over it, and every cell a step dug. */
+export function scoutTunnelOpen(list: readonly Pick<ScoutTunnel, 'start' | 'way'>[]): Set<string> {
+  const out = new Set<string>();
+  for (const t of list) {
+    const cells = scoutTunnelCells(t);
+    out.add(cellKey(cells[0])).add(cellKey(add(cells[0], 0, 1, 0)));
+    scoutSteps(t.way).forEach((s, i) => { for (const c of scoutStepOf(cells[i], s).dig) out.add(cellKey(c)); out.add(cellKey(cells[i + 1])).add(cellKey(add(cells[i + 1], 0, 1, 0))); });
+  }
+  return out;
+}
+
+/**
+ * The steps a tunnel's face tries, pure, in order: on along its bearing level (a diagonal bearing's two headings, the
+ * one that keeps nearer its line first), then a block up or down along it (back toward the height it set out at first;
+ * level with it, up first: the lava sea is below), then (a bearing along a heading) a step left or right across it, the
+ * side nearer its line first, SCOUT_ACROSS in a row at most (`way`: the tunnel's so far). A turn across goes on along
+ * the bearing at the next step; its own tunnel is never dug into again, so it cannot go back and forth.
+ */
+export function tunnelChoices(fr: ScoutFrame, f: Pos, startY: number, way = ''): ScoutStep[] {
+  const heads = Object.keys(DIR) as Heading[];
+  const dot = (h: Heading) => DIR[h][0] * fr.ux + DIR[h][1] * fr.uz;
+  const offAfter = (h: Heading) => offLine(fr, { x: f.x + DIR[h][0], z: f.z + DIR[h][1] });
+  const on = heads.filter(h => dot(h) > 0.5).sort((a, b) => offAfter(a) - offAfter(b) || dot(b) - dot(a));
+  // (SCOUT_ACROSS turns across in a row at most: past that the face is shut by what is ahead, not gone round)
+  let inRow = 0;
+  for (const st of scoutSteps(way).reverse()) { if (Math.abs(dot(st.h)) >= 0.5) break; inRow++; }
+  const across = inRow >= SCOUT_ACROSS ? [] : heads.filter(h => Math.abs(dot(h)) < 0.5).sort((a, b) => offAfter(a) - offAfter(b));
+  const vert: (-1 | 1)[] = f.y > startY ? [-1, 1] : [1, -1];
+  return [...on.map(h => ({ h, dy: 0 as const })), ...on.flatMap(h => vert.map(dy => ({ h, dy }))), ...across.map(h => ({ h, dy: 0 as const }))];
+}
+
+/** A step across its bearing (neither on along it nor back): a turn round something ahead. */
+export const isAcross = (fr: ScoutFrame, h: Heading): boolean => Math.abs(DIR[h][0] * fr.ux + DIR[h][1] * fr.uz) < 0.5;
+/** A fault no turn goes round: someone's build or a natural structure (its 16 reaches as far each way), the leg's bounds. */
+const WIDE = /^(within \d+ of someone's build|\d+ out from its portal|past its corridor|off the heights)/;
+
+/** Why a step lies outside where a leg's tunnel may go, pure, or null: past its corridor, behind its portal or past SCOUT_FAR, off its heights. */
+export function stepBounds(fr: ScoutFrame, step: { dig: Pos[]; to: Pos }): string | null {
+  const out = outAlong(fr, step.to);
+  if (out > SCOUT_FAR) return `${SCOUT_FAR} out from its portal`;
+  if (out < -SCOUT_BEHIND || [...step.dig, step.to].some(c => offLine(fr, c) > CORRIDOR)) return 'past its corridor';
+  if (step.to.y < SCOUT_TUNNEL_Y.low || step.to.y > SCOUT_TUNNEL_Y.high) return `off the heights it tunnels at (y ${SCOUT_TUNNEL_Y.low}-${SCOUT_TUNNEL_Y.high})`;
+  return null;
+}
+
+/**
+ * Why a step of a leg's tunnel may not be dug, pure, or null: its bounds (stepBounds), an ancient debris in the way (the
+ * debris tunnel's, with a diamond pickaxe: any other drops nothing and takes a minute), then the debris tunnel's rules
+ * (nethertunnel.ts digFault, with its caves: a cave is the open ground it digs to reach): its hut's ground, FROM_BUILDS
+ * from every zone and others' portals, through netherrack, basalt and blackstone only, no lava or fire within
+ * LAVA_GAP, nothing that falls over it, a firm floor, at no drop's edge, PLACED_GAP from cobblestone not its own.
+ */
+export function scoutStepFault(g: Grid, fr: ScoutFrame, f: Pos, s: ScoutStep, v: TunnelView): string | null {
+  const step = scoutStepOf(f, s);
+  const out = stepBounds(fr, step);
+  if (out) return out;
+  const debris = step.dig.find(c => blockAt(g, c) === DEBRIS);
+  if (debris) return `ancient debris ahead at nether ${fmt(debris)} (left for the debris tunnel)`;
+  const why = digFault(g, f, step, v, { caves: true });
+  if (why) return why;
+  // (nothing to dig: open ground, which the leg's walk judged by its own rules and would not go over; a tunnel is for
+  // the rock alone)
+  if (step.dig.every(c => passable(blockAt(g, c)))) return `open ground ahead at nether ${fmt(step.to)} (the walk's)`;
+  return null;
+}
+
+/** The ground to read round a step: its cells and where it stands, four across and under, three over (the lava rule's 2 and a block; a drop's edge 3 under). */
+export function scoutStepBox(f: Pos, s: ScoutStep): Box {
+  const { dig, to } = scoutStepOf(f, s);
+  const b = boxOf([f, add(f, 0, 1, 0), ...dig, to]);
+  return { x1: b.x1 - 4, y1: Math.max(1, b.y1 - 4), z1: b.z1 - 4, x2: b.x2 + 4, y2: Math.min(126, b.y2 + 3), z2: b.z2 + 4 };
+}
+
+/**
+ * Where a new tunnel of a leg sets out, pure: of the cells a walk reached (`reach`), those off its hut's ground (more
+ * than HUT_GAP + 1 from its portal) and MOUTH_GAP from the mouth of a tunnel of the bearing shut by what lay ahead
+ * (`shutMouths`: one dug beside it would only meet the same lava or build's 16, a tunnel a day), the furthest out along the bearing first (to the block), then the nearest its line,
+ * the fewest steps; the first whose level step on along the bearing (tunnelChoices, no turn) passes scoutStepFault on
+ * the ground read. Undefined with none, and the most common fault.
+ */
+export function scoutMouth(g: Grid, fr: ScoutFrame, reach: Map<string, { from: string | null; n: number }>, v: TunnelView, shutMouths: Pos[] = []):
+  { at: Pos } | { why: string } {
+  const byShut = (p: Pos) => shutMouths.some(m => Math.max(Math.abs(m.x - p.x), Math.abs(m.z - p.z)) <= MOUTH_GAP && Math.abs(m.y - p.y) <= MOUTH_GAP / 2);
+  const cells = [...reach.entries()].map(([k, r]) => ({ p: parse(k), n: r.n }))
+    .filter(c => boxGap(v.portal, cellBox(c.p)) > HUT_GAP + 1 && !byShut(c.p))
+    .sort((a, b) => Math.floor(outAlong(fr, b.p)) - Math.floor(outAlong(fr, a.p)) || Math.round(offLine(fr, a.p)) - Math.round(offLine(fr, b.p)) || a.n - b.n);
+  const faults = new Map<string, number>();
+  for (const c of cells.slice(0, 40)) {
+    // (a tunnel sets out level along its bearing, into a face of rock: a turn up, down or across is for its face, round
+    // something ahead; dug down into open ground the walk would not go over, it would only be a ditch by what shut it)
+    for (const s of tunnelChoices(fr, c.p, c.p.y).filter(x => !isAcross(fr, x.h) && x.dy === 0)) {
+      const why = scoutStepFault(g, fr, c.p, s, v);
+      if (!why) return { at: c.p };
+      const kind = why.replace(/ at nether \(.*$/, '');
+      faults.set(kind, (faults.get(kind) ?? 0) + 1);
+    }
+  }
+  const top = [...faults].sort((a, b) => b[1] - a[1])[0];
+  return { why: cells.length ? `no step on into the rock from the ground it reached${top ? ` (${top[1]} ${top[0]})` : ''}` : 'no ground it reached off its hut\'s' };
+}
+
+/** The scouting's tunnels as the memory has them, for its own portal (from another portal: none). A look only. */
+export function scoutTunnelsFor(world: WorldMemory): ScoutTunnel[] {
+  const n = peekNether(world);
+  return n.portal && n.scoutTunnels && same(n.scoutTunnels.portal, n.portal) ? n.scoutTunnels.list : [];
+}
+
+/** A bearing's tunnel still going on (its face open: not shut), the one dug last. A look only. */
+export function openFace(world: WorldMemory, bearing: Bearing): ScoutTunnel | undefined {
+  return scoutTunnelsFor(world).filter(t => t.bearing === bearing && !t.shut).sort((a, b) => b.at - a.at)[0];
+}
+
+/** The scouting's tunnels for its own portal, written (from another portal: let go, and begun again). */
+function scoutTunnelsOf(world: WorldMemory, own: Pos): ScoutTunnelMemory {
+  const n = netherOf(world);
+  if (!n.scoutTunnels || !same(n.scoutTunnels.portal, own)) n.scoutTunnels = { portal: { ...own }, list: [] };
+  return n.scoutTunnels;
+}
+
 // ------------------------------------------------------------------------------------------------ the bearing
 
 /** Which of the eight bearings a place lies along from a point, the nearest its way; none at the point itself. */
@@ -280,8 +478,9 @@ export function bearingOf(from: { x: number; z: number }, p: { x: number; z: num
 /**
  * The bearing the next leg goes along, pure (the eight in turn, the least known first): one never walked before one
  * walked; of those never walked, the one with the fewest sites known that way from its portal (the look's builds and
- * lava lakes; the hut's exit is none), then the compass order from the north; of those walked, the longest ago first,
- * once SCOUT_AGAIN_MS (a day) has gone since. With every one walked within that, a decline until the next is due.
+ * lava lakes; the hut's exit is none), then the compass order from the north; of those walked, one whose tunnel's face
+ * is open first (where the leg goes on: SCOUT_FACE_AGAIN_MS after its leg, not a day), then the longest ago first, once
+ * SCOUT_AGAIN_MS (a day) has gone since. With every one walked within that, a decline until the next is due.
  */
 export function scoutBearing(world: WorldMemory, now: number): { bearing: Bearing; why: string } | { decline: Decline } {
   const n = peekNether(world);
@@ -294,19 +493,24 @@ export function scoutBearing(world: WorldMemory, now: number): { bearing: Bearin
       if (b) known.set(b, (known.get(b) ?? 0) + 1);
     }
   }
-  const all = BEARINGS.map((b, i) => ({ bearing: b.name as Bearing, i, leg: legs.find(l => l.bearing === b.name), known: known.get(b.name) ?? 0 }));
+  const all = BEARINGS.map((b, i) => {
+    const face = openFace(world, b.name);
+    return { bearing: b.name as Bearing, i, leg: legs.find(l => l.bearing === b.name), known: known.get(b.name) ?? 0, face, again: face ? SCOUT_FACE_AGAIN_MS : SCOUT_AGAIN_MS };
+  });
   // (a leg stamped after now: the clock went back; due rather than held for good)
-  const due = all.filter(c => !c.leg || now - c.leg.at >= SCOUT_AGAIN_MS || now < c.leg.at);
+  const due = all.filter(c => !c.leg || now - c.leg.at >= c.again || now < c.leg.at);
   if (!due.length) {
-    const next = [...all].sort((a, b) => a.leg!.at - b.leg!.at)[0];
-    const until = next.leg!.at + SCOUT_AGAIN_MS;
-    return { decline: { cause: 'unneeded', text: `every bearing scouted in the last ${SCOUT_AGAIN_MS / HOUR} h (the next, the ${next.bearing}, at ${clock(until)})`, until } };
+    const next = [...all].sort((a, b) => a.leg!.at + a.again - (b.leg!.at + b.again))[0];
+    const until = next.leg!.at + next.again;
+    return { decline: { cause: 'unneeded', text: `every bearing scouted in the last ${SCOUT_AGAIN_MS / HOUR} h${all.some(c => c.face) ? ' (its tunnels\' faces an hour after)' : ''} (the next, the ${next.bearing}, at ${clock(until)})`, until } };
   }
-  due.sort((a, b) => (a.leg ? 1 : 0) - (b.leg ? 1 : 0) || (a.leg?.at ?? 0) - (b.leg?.at ?? 0) || a.known - b.known || a.i - b.i);
+  due.sort((a, b) => (a.leg ? 1 : 0) - (b.leg ? 1 : 0) || (a.face ? 0 : 1) - (b.face ? 0 : 1) || (a.leg?.at ?? 0) - (b.leg?.at ?? 0) || a.known - b.known || a.i - b.i);
   const c = due[0];
+  const face = c.face && faceOf(c.face);
   return {
     bearing: c.bearing,
-    why: c.leg ? `last scouted ${Math.max(1, Math.round((now - c.leg.at) / HOUR))} h ago, ${c.leg.reach} out` : `never scouted, ${c.known ? plural(c.known, 'site') : 'no site'} known that way`
+    why: face && c.leg ? `its tunnel's face open at nether ${fmt(face)}, ${c.leg.reach} out`
+      : c.leg ? `last scouted ${Math.max(1, Math.round((now - c.leg.at) / HOUR))} h ago, ${c.leg.reach} out` : `never scouted, ${c.known ? plural(c.known, 'site') : 'no site'} known that way`
   };
 }
 
@@ -373,12 +577,14 @@ export async function scoutRun(ctx: GoalContext, budgetMs: number, now: () => nu
   if (ctx.signal.aborted) throw new Error('aborted');
   const pb = boxOf(portalCells(arrived));
   const f = frameOf(pb, bearing);
+  /** how far out the leg may go: SCOUT_FAR once the bearing has a tunnel of its own (the ground past it is reached by it) */
+  let legReach = scoutTunnelsFor(world).some(t => t.bearing === bearing) ? SCOUT_FAR : SCOUT_REACH;
   const st0 = await ctx.status().catch(() => undefined);
   let me: Pos = st0?.position ?? to.me;
   let g = await readGround(ctx, aheadBox(f, -SCOUT_BEHIND, SEGMENT, floorOf(me).y));
   const seenZones = new Map<string, NetherZone>();
   let zones: Box[] = [];
-  let may = scoutGround(g, f, zones);
+  let may = scoutGround(g, f, zones, legReach);
   /** a cell at no drop's edge within KNOCK_GAP (the walks' first choice, the only one while a ghast is watched), each judged once on the ground it was read on */
   let knocks = new Map<string, boolean>();
   const knockSafe = (p: Pos) => {
@@ -400,7 +606,7 @@ export async function scoutRun(ctx: GoalContext, budgetMs: number, now: () => nu
       const k = `${b.x1},${b.y1},${b.z1},${b.x2},${b.y2},${b.z2}`;
       if (!seenZones.has(k)) { seenZones.set(k, z); more = true; }
     }
-    if (more) { zones = [...seenZones.values()].map(zoneBox); may = scoutGround(g, f, zones); }
+    if (more) { zones = [...seenZones.values()].map(zoneBox); may = scoutGround(g, f, zones, legReach); }
     return true;
   };
   /** the lava cells of every read on the leg (its lakes, counted once at its end: a lake two reads saw is one) */
@@ -487,17 +693,240 @@ export async function scoutRun(ctx: GoalContext, budgetMs: number, now: () => nu
   const readAhead = async () => {
     const at = footing(g, me) ?? floorOf(me);
     const t = outAlong(f, at);
-    g = await readGround(ctx, aheadBox(f, Math.max(-SCOUT_BEHIND, t - SEG_BACK), Math.min(SCOUT_REACH, t + SEGMENT), at.y));
+    g = await readGround(ctx, aheadBox(f, Math.max(-SCOUT_BEHIND, t - SEG_BACK), Math.min(legReach, t + SEGMENT), at.y));
     if (ctx.signal.aborted) throw new Error('aborted');
-    may = scoutGround(g, f, zones);
+    may = scoutGround(g, f, zones, legReach);
     knocks = new Map();
     noteLava(g);
     noteDebris(g);
   };
+  // ---- the tunnel (Dec 3: every leg closed 0-2 out on the ground by its hut, lava and fire on its terraces, the
+  // community's portal's 16 to the east, so no fortress was ever found): where the walk closes, a 1x2 tunnel dug on
+  // along the bearing by the debris tunnel's rules, each step on a fresh read; kept, so the next leg walks it to its face
+  // and digs on. Its own cobblestone plugs, and the zones and others' portals (16 from every cell it digs)
+  const sm = () => scoutTunnelsOf(world, own);
+  // others' portals down there kept as builds too (the community's by its hut: a bare portal the bridge's scan may
+  // make no zone of), as the debris tunnel keeps them
+  const theirs = (peekNether(world).seen?.[NETHER] ?? []).filter(p => !portalCells(p).some(c => Math.abs(c.x - own.x) <= 1 && Math.abs(c.y - own.y) <= 1 && Math.abs(c.z - own.z) <= 1))
+    .map(p => grow(boxOf(portalCells(p)), 1));
+  const placedOf = (grid: Grid) => {
+    const mine = new Set([...(peekNether(world).scoutTunnels?.plugs ?? []), ...(peekNether(world).tunnels?.plugs ?? [])].map(cellKey));
+    return placedIn(grid).filter(p => !mine.has(cellKey(p)) && boxGap(pb, cellBox(p)) > HUT_GAP + 2);
+  };
+  const viewOf = (grid: Grid): TunnelView => ({
+    portal: pb, zones: [...zones, ...theirs], placed: placedOf(grid), own: new Set([...scoutTunnelOpen(scoutTunnelsFor(world)), ...tunnelOpen(tunnelsFor(world))])
+  });
+  let dugSteps = 0, plugged = 0;
+  /** where its tunnelling on this leg set out from (the face gone on from, or a new tunnel's mouth), and the tunnel */
+  let dugFrom: Pos | undefined;
+  let dugIn: ScoutTunnel | undefined;
+  /** a tunnel of this leg broke out into open ground (its way on the ground's from there) */
+  let brokeOut = false;
+  /** what the tunnelling said of itself where it dug nothing: kept out of the leg's end (the walk's closing is that) */
+  let tunnelNote: string | undefined;
+  const plugOf = (items: InventoryItem[]) => items.find(i => i.slot >= 0 && i.slot < 36 && (PLUG as readonly string[]).includes(i.name))?.name;
+  const inventory = async () => (await ctx.call<{ items?: InventoryItem[] }>('inventory').catch(() => ({ items: [] as InventoryItem[] }))).items ?? [];
+  /** a tunnel whose face is no obstacle's: it broke out into open ground, or the walk went on past it (let go first) */
+  const letGo = (x: ScoutTunnel) => !!x.shut && /^(broke out|its face left behind)/.test(x.shut);
+  const shut = (t: ScoutTunnel, why: string) => {
+    t.shut = why.slice(0, 200);
+    ctx.progress(`scout: its tunnel ${toward} shut at nether ${fmt(faceOf(t))}: ${why}`);
+  };
+  /**
+   * Dig on from where the walk closed (`plain`: the cells it reaches over the ground it may walk): the face of its
+   * bearing's tunnel the walk reaches (walked to first), or a new tunnel's mouth (scoutMouth: the furthest out it reached,
+   * off its hut's ground), step after step, each the first of tunnelChoices that passes on a fresh read of the ground round
+   * it, until the step it dug opens onto open ground a walk goes on over (`out`: the walk goes on) or the leg ends there
+   * (`end`: `end`, `stop`, `timeUp` or `gone` say why). Lava the dig bares is plugged with cobblestone and that face given
+   * up (the next choice tried); a step no choice passes for shuts the tunnel for good, but ground not loaded or a dig that
+   * did not go (no verdict on the rock: the next trip tries again, and a second failure at that face shuts it).
+   */
+  const tunnelOn = async (plain: Map<string, { from: string | null; n: number }>, closed: string): Promise<'out' | 'end'> => {
+    const mineAll = scoutTunnelsFor(world).filter(x => x.bearing === bearing);
+    // (a face the walk reaches, as far out as the furthest cell it reaches: the way on. One the walk got past by other
+    // ground is left behind for good)
+    const furthestOut = furthest(f, plain)?.out ?? -Infinity;
+    const reached = mineAll.filter(x => !x.shut).map(x => ({ x, face: faceOf(x) })).filter(o => plain.has(cellKey(o.face)));
+    for (const o of reached) if (outAlong(f, o.face) < furthestOut - 2) shut(o.x, `its face left behind: the leg's walk went on past it to ${Math.round(furthestOut)} out`);
+    const faces = reached.filter(o => !o.x.shut).sort((a, b) => plain.get(cellKey(a.face))!.n - plain.get(cellKey(b.face))!.n);
+    let t: ScoutTunnel | undefined = faces[0]?.x;
+    let at: Pos;
+    if (t) at = faces[0].face;
+    else {
+      // (SCOUT_TUNNELS_EACH a bearing, open or shut by what lay ahead: past that the bearing digs no more, so a way shut
+      // by lava or someone's build's 16 costs a few tunnels, not one a day; those that broke out or were left behind are
+      // let go first)
+      const kept = mineAll.filter(x => !letGo(x));
+      if (kept.length >= SCOUT_TUNNELS_EACH) {
+        end = closed;
+        const last = [...kept].sort((a, b) => b.at - a.at)[0];
+        tunnelNote = kept.every(x => x.shut) ? `its ${SCOUT_TUNNELS_EACH} tunnels ${toward} shut (the last: ${last.shut})` : `none of its tunnels' faces ${toward} reached`;
+        return 'end';
+      }
+      // (no tunnel begun on open ground with a ghast watched: its time at the face is a fireball's mark)
+      if (watched) { stop = `${ghastAbout(ents)}: no tunnel begun, ${out()} out`; danger = true; return 'end'; }
+      const m = scoutMouth(g, f, plain, viewOf(g), kept.filter(x => x.shut).map(x => x.start));
+      if ('why' in m) { end = closed; tunnelNote = `no tunnel on: ${m.why}`; return 'end'; }
+      at = m.at;
+    }
+    if (!plugOf(await inventory())) { end = closed; tunnelNote = 'no tunnel on: no cobblestone carried to plug lava with'; return 'end'; }
+    // (to the face, or the mouth: over the ground it reaches, the cells of the way it walked)
+    const here0 = footing(g, me);
+    if (!here0 || !same(here0, at)) {
+      const w = await walkOut(pathOf(plain, at));
+      if (w === 'gone') { gone = true; return 'end'; }
+      // (a zone come in or a ghast about with an edge on the way, nothing said: the walk is planned again)
+      if (w === 'back') return stop || gone || timeUp ? 'end' : 'out';
+      if (w === 'stuck') { end = `stuck on the way to its tunnel ${toward} at nether ${fmt(at)}`; return 'end'; }
+    }
+    me = { x: at.x + 0.5, y: at.y, z: at.z + 0.5 };
+    dugFrom ??= { ...at };
+    ctx.progress(t ? `scout: on along its tunnel ${toward} from its face at nether ${fmt(at)}, ${Math.round(outAlong(f, at))} out` : `scout: ${closed}; a tunnel on ${toward} from nether ${fmt(at)}`);
+    let fc = at;
+    const startY = t?.start.y ?? at.y;
+    const gaveUp = new Set((t?.gaveUp ?? []).map(cellKey));
+    for (;;) {
+      if (dugSteps >= SCOUT_DIG_TRIP) { end = `the trip's ${SCOUT_DIG_TRIP} blocks of tunnel dug, ${out()} out`; return 'end'; }
+      if (now() >= turnAt) { timeUp = true; return 'end'; }
+      if (!(await watch())) return 'end';
+      if (!plugOf(await inventory())) { end = `no cobblestone left to plug lava with, its tunnel's face at nether ${fmt(fc)}`; return 'end'; }
+      let chosen: { s: ScoutStep; step: { dig: Pos[]; to: Pos } } | undefined;
+      let first: string | undefined;
+      let unread = false;
+      for (const s of tunnelChoices(f, fc, startY, t?.way ?? '')) {
+        const step = scoutStepOf(fc, s);
+        if (gaveUp.has(cellKey(step.to))) continue;
+        // (no turn across round someone's build's 16 or the leg's bounds: they reach as far that way)
+        if (isAcross(f, s.h) && first && WIDE.test(first)) break;
+        const bound = stepBounds(f, step);
+        if (bound) { first ??= bound; continue; }
+        g = await readGround(ctx, scoutStepBox(fc, s));
+        if (ctx.signal.aborted) throw new Error('aborted');
+        const why = scoutStepFault(g, f, fc, s, viewOf(g));
+        if (!why) { chosen = { s, step }; break; }
+        first ??= why;
+        if (/not loaded/.test(why)) unread = true;
+      }
+      if (!chosen) {
+        // (ground not loaded: no verdict, the next trip tries again from there)
+        if (unread) { end = `the ground by its tunnel's face at nether ${fmt(fc)} not loaded, ${out()} out`; return 'end'; }
+        const why = first ?? 'nothing ahead it may dig';
+        if (t) shut(t, why);
+        end = t ? `its tunnel ${toward} shut ${out()} out: ${why}` : closed;
+        if (!t) tunnelNote = `no tunnel on: ${why}`;
+        return 'end';
+      }
+      const { s, step } = chosen;
+      if (!t) {
+        // a new tunnel kept before its first dig (the cells it opens are its own from then on); the oldest of the
+        // bearing's that broke out or was left behind let go where it has SCOUT_TUNNELS_EACH
+        const mem = sm();
+        const ofIt = mem.list.filter(x => x.bearing === bearing);
+        if (ofIt.length >= SCOUT_TUNNELS_EACH) {
+          const old = ofIt.filter(letGo).sort((a, b) => a.at - b.at)[0];
+          mem.list = mem.list.filter(x => x !== old);
+        }
+        t = { bearing, start: { ...fc }, way: '', at: now() };
+        mem.list.push(t);
+        legReach = SCOUT_FAR;
+      }
+      const tt = t;
+      dugIn = tt;
+      // the dig, the top first; a block that would not go is no verdict on the rock (the next trip goes on there), but
+      // the second time at the same face shuts it
+      for (const c of step.dig) {
+        if (passable(blockAt(g, c))) continue;
+        const r = await ctx.call<{ dug?: boolean; reason?: string }>('dig.here', { ...c, timeoutMs: 10_000 }, 20_000).catch((e: Error) => ({ dug: false, reason: e.message }));
+        if (ctx.signal.aborted) throw new Error('aborted');
+        if (!(await inNether(ctx))) { gone = true; return 'end'; }
+        if (r?.dug || r?.reason === 'air') { setOpen(g, c); continue; }
+        const why = `could not dig the ${blockAt(g, c) ?? 'block'} at nether ${fmt(c)}: ${(r?.reason ?? 'no answer').slice(0, 100)}`;
+        if (tt.failed && same(tt.failed, fc)) { delete tt.failed; shut(tt, `${why} (the second time there)`); end = `its tunnel ${toward} shut ${out()} out: ${why}`; return 'end'; }
+        tt.failed = { ...fc };
+        end = `${why}; its tunnel ${toward} is gone on with next trip`;
+        return 'end';
+      }
+      // read again: lava that shows by the open cells round where it stands is plugged, and that face given up (the
+      // next choice tried from where it stands); lava come within 2 of the step gives it up too
+      g = await readGround(ctx, scoutStepBox(fc, s));
+      if (ctx.signal.aborted) throw new Error('aborted');
+      const openNow = new Set([...scoutTunnelOpen([tt]), ...step.dig.map(cellKey)]);
+      const lava: Pos[] = [];
+      for (const k of openNow) {
+        const c = parse(k);
+        if (Math.max(Math.abs(c.x - fc.x), Math.abs(c.y - fc.y - 1), Math.abs(c.z - fc.z)) > 2) continue;
+        for (const [dx, dy, dz] of [[0, 1, 0], [0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]]) {
+          const q = add(c, dx, dy, dz);
+          if (cellOf(blockAt(g, q)) === 'hot' && !lava.some(l => same(l, q))) lava.push(q);
+        }
+      }
+      const giveUp = (why: string) => {
+        gaveUp.add(cellKey(step.to));
+        tt.gaveUp = [...(tt.gaveUp ?? []), { ...step.to }].slice(-SCOUT_GAVE_UP);
+        ctx.progress(`scout: ${why}: that face given up, its tunnel ${toward} turns`);
+      };
+      if (lava.length) {
+        let done = 0;
+        for (const q of lava) {
+          const item = plugOf(await inventory());
+          if (!item) break;
+          const r = await ctx.act('place-block', { ...q, item }).catch((e: Error) => ({ text: e.message }));
+          if (ctx.signal.aborted) throw new Error('aborted');
+          if (/^Placed /.test(r.text)) { done += 1; plugged += 1; const mem = sm(); mem.plugs = [...(mem.plugs ?? []), { ...q }].slice(-PLUGS_KEPT); }
+        }
+        if (done < lava.length) {
+          shut(tt, `lava showed at nether ${fmt(lava[0])}`);
+          stop = `lava by its tunnel at nether ${fmt(lava[0])} it could not plug (${done} of ${lava.length})`;
+          danger = true;
+          return 'end';
+        }
+        giveUp(`lava showed by its tunnel at nether ${fmt(lava[0])}: plugged with cobblestone`);
+        continue;
+      }
+      const hot = lavaAhead(g, step.dig, step.to);
+      // (the ground round it not loaded on the read again: no verdict on the face, the next trip goes on there)
+      if (hot && /not loaded/.test(hot)) { end = `the ground by its tunnel's face at nether ${fmt(fc)} not loaded, ${out()} out`; return 'end'; }
+      if (hot) { giveUp(hot); continue; }
+      // the step
+      const w = await walkAlong(ctx, [fc, step.to], 1);
+      if (w === 'gone') { gone = true; return 'end'; }
+      if (w !== 'ok') {
+        const why = `could not step to nether ${fmt(step.to)}`;
+        if (tt.failed && same(tt.failed, fc)) { delete tt.failed; shut(tt, `${why} (the second time there)`); end = `its tunnel ${toward} shut ${out()} out: ${why}`; return 'end'; }
+        tt.failed = { ...fc };
+        end = `${why}; its tunnel ${toward} is gone on with next trip`;
+        return 'end';
+      }
+      delete tt.failed;
+      tt.way += stepToken(s);
+      tt.at = now();
+      fc = step.to;
+      me = { x: fc.x + 0.5, y: fc.y, z: fc.z + 0.5 };
+      walked.push({ ...fc });
+      far = Math.max(far, outAlong(f, fc));
+      dugSteps += 1;
+      if ((tt.way.match(SCOUT_STEP) ?? []).length >= SCOUT_TUNNEL_STEPS) { shut(tt, `its ${SCOUT_TUNNEL_STEPS} steps dug`); end = `its tunnel ${toward} shut ${out()} out: its ${SCOUT_TUNNEL_STEPS} steps dug`; return 'end'; }
+      if (far >= SCOUT_FAR - 1) { end = `the leg's ${SCOUT_FAR} reached by its tunnel`; return 'end'; }
+      // broke out: open ground a walk from the cell it stands on reaches 2 further out (a cave, a slope, the far side of a
+      // ridge): the walk goes on over it by the leg's rules
+      const reach = walkFrom(g, [fc], scoutGround(g, f, [...zones, ...theirs], legReach));
+      const on = furthest(f, reach);
+      if (on && on.out >= outAlong(f, fc) + 2) {
+        // (that tunnel goes no further: the leg's way on is the ground; where that closes, a new tunnel sets out)
+        tt.shut = `broke out into open ground at nether ${fmt(fc)}`;
+        brokeOut = true;
+        ctx.progress(`scout: its tunnel ${toward} broke out into open ground at nether ${fmt(fc)}, ${out()} out`);
+        return 'out';
+      }
+    }
+  };
+
   ctx.progress(`scout: a leg ${toward} from its portal at nether ${fmt(arrived)}: ${chosen.why}`);
-  let stuck = 0;
+  let stuck = 0, walks = 0;
+  // (walks planned at most: SCOUT_ROUNDS to 96, more on a leg that may go to SCOUT_FAR; the rounds besides bound the
+  // tunnel's breaking out into ground that leads no further)
   for (let round = 0; !end && !stop && !gone && !timeUp; round++) {
-    if (round >= SCOUT_ROUNDS) { end = `${SCOUT_ROUNDS} walks planned, ${out()} out`; break; }
+    if (walks >= Math.ceil(SCOUT_ROUNDS * legReach / SCOUT_REACH) || round >= 2 * SCOUT_ROUNDS + SCOUT_DIG_TRIP) { end = `${walks} walks planned, ${out()} out`; break; }
     if (now() >= turnAt) { timeUp = true; break; }
     if (!(await watch())) break;
     if (round > 0) await readAhead();
@@ -514,23 +943,28 @@ export async function scoutRun(ctx: GoalContext, budgetMs: number, now: () => nu
     if (!next || next.out < from + 2) {
       const plain = walkFrom(g, [here], may);
       const on = furthest(f, plain);
-      // (no cell a walk reaches 2 further out than where it stands: the ground goes on no further that way)
+      // (no cell a walk reaches 2 further out than where it stands: the ground goes on no further that way. A tunnel
+      // dug on from there, where the rules let it)
       if (!on || on.out < from + 2) {
-        const why = closedWhy(g, f, zones, plain);
-        end = `the way on closed ${outHere} out${why ? ` (the steps on refused: ${why})` : ''}`;
+        const why = closedWhy(g, f, zones, plain, legReach);
+        const closed = `the way on closed ${outHere} out${why ? ` (the steps on refused: ${why})` : ''}`;
+        if ((await tunnelOn(plain, closed)) === 'out') continue;
         break;
       }
       if (watched) { stop = `${ghastAbout(ents)}: the way on only by a drop's edge, ${outHere} out`; danger = true; break; }
       reach = plain;
       next = on;
     }
+    walks += 1;
     const w = await walkOut(pathOf(reach, next.at));
     if (w === 'gone') { gone = true; break; }
     if (w === 'stuck' && ++stuck >= STUCK_MOST) { end = `stuck ${out()} out`; break; }
-    if (far >= SCOUT_REACH - 1) end = `the leg's ${SCOUT_REACH} walked`;
+    if (far >= legReach - 1) end = `the leg's ${legReach} walked`;
   }
   if (timeUp && !end && !stop) end = `turned back at half its time, ${out()} out`;
-  const worked = far >= LEG_LEAST;
+  // (a tunnel dug on and still open is the trip's work too: the next leg walks it and goes on from its face; one shut
+  // on the way before LEG_LEAST is a closed leg as the walk's would be)
+  const worked = far >= LEG_LEAST || (dugSteps > 0 && (brokeOut || (!!dugIn && !dugIn.shut)));
 
   // ---- what it passed: the zones within the bridge's scan of the way, the lava lakes of its reads, the biomes it
   // walked into (the builds and the lakes past the look's own 24 round its portal: the community's room by it, the
@@ -573,7 +1007,8 @@ export async function scoutRun(ctx: GoalContext, budgetMs: number, now: () => nu
     n.legs = [leg, ...(n.legs ?? []).filter(l => l.bearing !== bearing)].slice(0, BEARINGS.length);
     if (sites.length) noteSites(world, sites, leg.at);
   }
-  const did = worked ? `scouted ${out()} ${toward}: ${found}` : `no leg walked ${toward}`;
+  const dugWords = dugSteps && dugFrom ? `, ${plural(dugSteps, 'block')} of tunnel dug on from nether ${fmt(dugFrom)}${plugged ? ` (${plural(plugged, 'lava cell')} plugged)` : ''}` : '';
+  const did = worked ? `scouted ${out()} ${toward}: ${found}${dugWords}` : `no leg walked ${toward}`;
   if (worked) ctx.progress(`nether: ${did}`);
   const work = worked ? { worked: true as const } : {};
   if (gone || !(await inNether(ctx))) return { gain: worked ? 1 : 0, text: worked ? `${did}; ${GONE.text}` : GONE.text, ...work };
@@ -581,7 +1016,7 @@ export async function scoutRun(ctx: GoalContext, budgetMs: number, now: () => nu
     (netherOf(world).barter ??= {}).held = { day: gameDay(world), at: now(), why: angry.slice(0, 160) };
     ctx.progress(`nether: ${angry}: back to its portal, the barter, the quartz and the scouting held for the day`);
   }
-  const said = `${why}${angry ? ', the barter, the quartz and the scouting held for the day' : ''}`;
+  const said = `${why}${tunnelNote ? `; ${tunnelNote}` : ''}${angry ? ', the barter, the quartz and the scouting held for the day' : ''}`;
   // (turned back by a danger or its time before the leg got anywhere: the bearing is not found closed, and the
   // wrapper's dry mark must not grow 20, 40, 80, 160 min as for one that is: the mark stays as it was, 20 min at least.
   // A leg walked is the trip's work: only then does it count for the stages)

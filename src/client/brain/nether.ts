@@ -185,6 +185,8 @@ export interface NetherMemory {
   bastion?: FortressMemory;
   /** its tunnels for ancient debris at y 8-22, from its own portal: later trips go on from them (P3c: nethertunnel.ts) */
   tunnels?: TunnelMemory;
+  /** the scouting legs' tunnels along their bearings, from its own portal: later legs walk them and dig on (netherscout.ts) */
+  scoutTunnels?: ScoutTunnelMemory;
   /**
    * the golden helmet as the last look down there saw it, carried or worn: its durability left of all of it, and when.
    * Gone at a later look with no death since, it broke (netherTick says so); let go of once it is seen home with it
@@ -212,6 +214,26 @@ const isBearing = (v: unknown): v is Bearing => BEARINGS.some(b => b.name === v)
 export interface ScoutLeg { bearing: Bearing; at: number; reach: number; end: string; way: Pos[] }
 /** A leg's waypoints kept at most. */
 export const WAYPOINTS = 16;
+
+/**
+ * A scouting leg's tunnel (netherscout.ts, Dec 3: every leg closed 0-2 out on the ground by its hut, so no fortress was
+ * ever found): dug on along its bearing from `start` (a cell of open ground a leg's walk reached) by its steps, a token
+ * a step (`way`: n e s w a level step that way, N E S W a step down that way, ^n ^e ^s ^w a step up that way); `shut`:
+ * why its face goes no further for good (every way on from it refused by the rules: lava, someone's build, its corridor;
+ * or it broke out into open ground, the leg's way on the ground's from there; a later trip does not go back to it);
+ * `gaveUp`: the cells it will not step into again (lava bared there and plugged: that face given up, the tunnel turned);
+ * `failed`: the face it stood at when a dig or a step there did not go (no verdict on the rock), and a second time there
+ * shuts it; `at`: the trip that last dug it.
+ */
+export interface ScoutTunnel { bearing: Bearing; start: Pos; way: string; at: number; shut?: string; gaveUp?: Pos[]; failed?: Pos }
+/** The scouting's tunnels from its own portal (`portal`: moved, they are let go), and the cobblestone it put in their walls against lava (its own). */
+export interface ScoutTunnelMemory { portal: Pos; list: ScoutTunnel[]; plugs?: Pos[] }
+/** Scouting tunnels kept a bearing (one that broke out or was left behind let go for a new one; past that it digs no more), the steps of one, the faces given up of one. */
+export const SCOUT_TUNNELS_EACH = 3;
+export const SCOUT_TUNNEL_STEPS = 400;
+export const SCOUT_GAVE_UP = 32;
+/** The step tokens of a scouting tunnel's way. */
+export const SCOUT_STEP = /\^?[nesw]|[NESW]/g;
 
 /** A golden helmet's durability (26.3's ArmorMaterials.GOLD: 7 x 11 for a helmet), where the inventory says none. */
 const GOLDEN_HELMET_DURABILITY = 77;
@@ -440,6 +462,26 @@ function clean(raw: unknown): NetherMemory {
     const kept = (v: unknown) => (Array.isArray(v) ? v : []).map(posOf).filter((p): p is Pos => !!p).slice(-PLUGS_KEPT);
     const plugs = kept(tn.plugs), dug = kept(tn.dug);
     m.tunnels = { portal: tportal, list, ...(plugs.length ? { plugs } : {}), ...(dug.length ? { dug } : {}) };
+  }
+  const st = r.scoutTunnels;
+  const sportal = isObj(st) ? posOf(st.portal) : undefined;
+  if (isObj(st) && sportal) {
+    const each = new Map<string, number>();
+    const list: ScoutTunnel[] = [];
+    for (const x of Array.isArray(st.list) ? st.list : []) {
+      const s = isObj(x) ? posOf(x.start) : undefined;
+      if (!isObj(x) || !s || !isBearing(x.bearing) || !fin(x.at) || typeof x.way !== 'string' || x.way.replace(SCOUT_STEP, '') !== '') continue;
+      if ((each.get(x.bearing) ?? 0) >= SCOUT_TUNNELS_EACH) continue;
+      each.set(x.bearing, (each.get(x.bearing) ?? 0) + 1);
+      const way = (x.way.match(SCOUT_STEP) ?? []).slice(0, SCOUT_TUNNEL_STEPS).join('');
+      const gaveUp = (Array.isArray(x.gaveUp) ? x.gaveUp : []).map(posOf).filter((p): p is Pos => !!p).slice(-SCOUT_GAVE_UP);
+      list.push({
+        bearing: x.bearing, start: s, way, at: x.at, ...(typeof x.shut === 'string' ? { shut: x.shut.slice(0, TRIP_TEXT) } : {}),
+        ...(gaveUp.length ? { gaveUp } : {}), ...(posOf(x.failed) ? { failed: posOf(x.failed)! } : {})
+      });
+    }
+    const plugs = (Array.isArray(st.plugs) ? st.plugs : []).map(posOf).filter((p): p is Pos => !!p).slice(-PLUGS_KEPT);
+    m.scoutTunnels = { portal: sportal, list, ...(plugs.length ? { plugs } : {}) };
   }
   const arrival = posOf(r.arrival);
   if (arrival) m.arrival = arrival;
@@ -1176,6 +1218,8 @@ export function netherLine(world: WorldMemory, now: number): string {
   const barterHeld = bh ? `; barter held for the day: ${bh.why}` : '';
   const tl = n.tunnels?.list ?? [];
   const tunnels = tl.length ? `; ${tl.length} tunnel(s) for debris, ${tl.filter(x => !x.shut).length} going on` : '';
+  const sl = n.scoutTunnels?.list ?? [];
+  const scoutTunnels = sl.length ? `; ${sl.length} scouting tunnel(s), ${sl.filter(x => !x.shut).length} face(s) open` : '';
   const fortressOff = n.fortress?.off ? `; fortress trips off (${n.fortress.off.why}, ${clock(n.fortress.off.at)}) until the lead switches them back` : '';
   const bastionOff = n.bastion?.off ? `; bastion trips off (${n.bastion.off.why}, ${clock(n.bastion.off.at)}) until the lead switches them back` : '';
   const t = n.lastTrip;
@@ -1183,5 +1227,5 @@ export function netherLine(world: WorldMemory, now: number): string {
   return `Nether: trips ${tripsOn(world) ? 'on' : 'off'}; stage ${n.stage}, ${toNext(n)}${probation}, ${deaths} death(s) in 3 days; ` +
     `home portal ${home ? `overworld ${fmt(home)}` : 'none'}, nether side ${n.portal ? `nether ${fmt(n.portal)}` : 'none'}` +
     `${n.portal ? (n.linked ? ' (linked)' : ' (not linked)') : ''}${hold}${barterHeld}${fortressOff}${bastionOff}${seen ? `; others' portals seen: ${seen}` : ''}` +
-    `${n.sites.length ? `; ${n.sites.length} site(s) known` : ''}${n.legs?.length ? `; ${n.legs.length}/${BEARINGS.length} bearings scouted` : ''}${tunnels}${last}.`;
+    `${n.sites.length ? `; ${n.sites.length} site(s) known` : ''}${n.legs?.length ? `; ${n.legs.length}/${BEARINGS.length} bearings scouted` : ''}${scoutTunnels}${tunnels}${last}.`;
 }

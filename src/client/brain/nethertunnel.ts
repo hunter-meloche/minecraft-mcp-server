@@ -50,7 +50,7 @@ import {
   NETHER, PLUGS_KEPT, TUNNELS_KEPT, TUNNEL_STEPS, barterHold, firePotions, gameDay, netherOf, peekNether, portalCells, stageNeeds, type Heading, type Tunnel,
   type TunnelMemory
 } from './nether.js';
-import { BACK_MS, LAVA_GAP, NEAR, backThroughOwn, barterDanger, barterGround, ghastSees, toOwnPortal, type Seen } from './netherbarter.js';
+import { BACK_MS, LAVA_GAP, NEAR, backThroughOwn, barterDanger, barterGround, ghastSees, overDrop, toOwnPortal, type Seen } from './netherbarter.js';
 import { HUT_GAP } from './netherquartz.js';
 import { DEBRIS, EFFECT_LEAST_S, bareFault, debrisPick, fetchDebrisKit, fireOf, placeBox, potionSeconds, potionToDrink } from './netherdebris.js';
 import { dressedFireGear, fireGear } from './netherset.js';
@@ -113,7 +113,7 @@ export const TUNNEL_LEAST_MS = 4 * MINUTE;
 /** The waits, in looks a pollMs apart (a test sets pollMs to nothing; the counts stand): what a dig dropped has a moment to come down. */
 export const TUNNEL_WAITS = { pollMs: 500, dropLooks: 2 };
 /** Its tunnels' plugs: blast-proof, no falling block, and what only a player puts down there (so its own are remembered). */
-const PLUG = ['cobblestone', 'cobbled_deepslate'] as const;
+export const PLUG = ['cobblestone', 'cobbled_deepslate'] as const;
 /** The cells of its own tunnel read and checked ahead at a time on a walk down it; ends of tunnels planned a trip at most. */
 const WALK_CHUNK = 12;
 const PLANS = 4;
@@ -199,9 +199,21 @@ export interface TunnelView { portal: Box; zones: Box[]; placed: Pos[]; own: Set
  * a fall); within PLACED_GAP of cobblestone it did not put there.
  */
 export function stepFault(g: Grid, f: Pos, h: Heading, down: boolean, v: TunnelView): string | null {
-  const { dig, to } = stepOf(f, h, down);
+  const step = stepOf(f, h, down);
+  if ([...step.dig, step.to].some(c => flatGap(v.portal, c) > TUNNEL_RADIUS)) return `${TUNNEL_RADIUS} from its portal`;
+  return digFault(g, f, step, v);
+}
+
+/**
+ * The rules of a step past its radius, pure (stepFault's, and the scouting's tunnels' with their own steps and reach:
+ * netherscout.ts): the cells `dig` dug from where it stands (`f`) to stand in `to`. `caves`: the scouting's, which digs
+ * to break out into open ground: a cell ahead already open is nothing to dig, and an open cell beside the way is the
+ * ground it goes on over; instead the cell it lands on may stand at no drop's edge (the walks' rule), and nothing beside
+ * the way may be a portal. Its own tunnel ahead (a loop) is refused either way.
+ */
+export function digFault(g: Grid, f: Pos, step: { dig: Pos[]; to: Pos }, v: TunnelView, opts: { caves?: boolean } = {}): string | null {
+  const { dig, to } = step;
   const all = [...dig, to];
-  if (all.some(c => flatGap(v.portal, c) > TUNNEL_RADIUS)) return `${TUNNEL_RADIUS} from its portal`;
   if (all.some(c => boxGap(v.portal, cellBox(c)) <= HUT_GAP)) return 'its own hut\'s, or the ground its portal stands on';
   if (all.some(c => v.zones.some(z => boxGap(z, cellBox(c)) < FROM_BUILDS))) return `within ${FROM_BUILDS} of someone's build or a natural structure`;
   const mouthGround = (c: Pos) => !!v.mouth && c.y >= v.mouth.y && Math.max(Math.abs(c.x - v.mouth.x), Math.abs(c.z - v.mouth.z)) <= MOUTH_OPEN;
@@ -213,7 +225,7 @@ export function stepFault(g: Grid, f: Pos, h: Heading, down: boolean, v: TunnelV
     if (passable(b)) {
       if (v.holes?.has(cellKey(c))) continue;
       if (v.own.has(cellKey(c))) return `its own tunnel ahead at nether ${fmt(c)}`;
-      if (!mouthGround(c)) return `a cave ahead at nether ${fmt(c)}`;
+      if (!opts.caves && !mouthGround(c)) return `a cave ahead at nether ${fmt(c)}`;
     } else if (!ROCK.test(b) && b !== DEBRIS) return `${b} ahead at nether ${fmt(c)} (it tunnels through netherrack, basalt and blackstone only)`;
   }
   const lava = lavaAhead(g, dig, to);
@@ -224,16 +236,18 @@ export function stepFault(g: Grid, f: Pos, h: Heading, down: boolean, v: TunnelV
   if (!firm(floor)) return `a drop ahead at nether ${fmt(add(to, 0, -1, 0))}`;
   if (floor === 'magma_block') return `magma under the way at nether ${fmt(add(to, 0, -1, 0))}`;
   for (const c of dig) {
-    if (passable(blockAt(g, c))) continue;
+    if (passable(blockAt(g, c)) && !opts.caves) continue;
     for (const [dx, dy, dz] of FACES) {
       const n = add(c, dx, dy, dz);
       const k = cellKey(n);
       if (mine.has(k) || here.has(k) || v.own.has(k) || v.holes?.has(k) || mouthGround(n)) continue;
       const b = blockAt(g, n);
       if (b === null) return 'the ground ahead not loaded';
-      if (passable(b) || cellOf(b) === 'portal') return `a cave beside the way at nether ${fmt(n)}`;
+      if (cellOf(b) === 'portal') return opts.caves ? `a portal beside the way at nether ${fmt(n)}` : `a cave beside the way at nether ${fmt(n)}`;
+      if (passable(b) && !opts.caves) return `a cave beside the way at nether ${fmt(n)}`;
     }
   }
+  if (opts.caves && overDrop(g, to)) return `a drop's edge by the way at nether ${fmt(to)}`;
   const placed = v.placed.find(p => all.some(c => Math.max(Math.abs(c.x - p.x), Math.abs(c.y - p.y), Math.abs(c.z - p.z)) <= PLACED_GAP));
   if (placed) return `someone's ${blockAt(g, placed) ?? 'block'} by the way at nether ${fmt(placed)}`;
   return null;

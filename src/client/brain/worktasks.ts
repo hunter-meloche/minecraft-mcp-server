@@ -525,9 +525,11 @@ const quartzWork: NetherWork = {
 
 /**
  * `scout` (P3b, netherscout.ts): from stage 2, from its own portal: a leg of up to 96 out on foot along one of the
- * eight bearings (the least known first, then each in turn a day after its last), over open ground by the barter's
- * walking rules, turned back at half its time; what it passes (others' builds, natural fortresses and bastions, lava
- * lakes, the biomes) kept as sites with the way it took.
+ * eight bearings (the least known first, then each in turn a day after its last; one whose tunnel's face is open an
+ * hour after), over open ground by the barter's walking rules, and where that closes a 1x2 tunnel dug on along the
+ * bearing by the debris tunnel's rules, kept and gone on with by later legs (to 256 out); turned back at half its time;
+ * what it passes (others' builds, natural fortresses and bastions, lava lakes, the biomes) kept as sites with the way it
+ * took.
  */
 const scoutWork: NetherWork = {
   id: 'scout',

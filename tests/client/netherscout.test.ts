@@ -2,9 +2,14 @@ import test from 'ava';
 import type { GoalContext } from '../../src/client/brain/goals.js';
 import type { Pos, WorldMemory } from '../../src/client/brain/memory.js';
 import {
-  CORRIDOR, LEG_LEAST, SCOUT_AGAIN_MS, SCOUT_BEHIND, SCOUT_REACH, WAY_EVERY, aheadBox, bearingOf, frameOf, furthest, lakesBy, offLine, outAlong, scoutBearing,
-  closedWhy, scoutGround, scoutOpen, scoutReady, scoutRun, waypoints
+  CORRIDOR, LEG_LEAST, SCOUT_AGAIN_MS, SCOUT_BEHIND, SCOUT_DIG_TRIP, SCOUT_FACE_AGAIN_MS, SCOUT_REACH, WAY_EVERY, aheadBox, bearingOf, faceOf, frameOf, furthest, lakesBy,
+  offLine, openFace, outAlong, scoutBearing, closedWhy, scoutGround, scoutOpen, scoutReady, scoutRun, scoutStepFault, scoutStepOf, scoutSteps, scoutTunnelCells,
+  scoutTunnelOpen, scoutTunnelsFor, stepToken, tunnelChoices, waypoints, type ScoutStep
 } from '../../src/client/brain/netherscout.js';
+import { fortressReady, fortressWay } from '../../src/client/brain/netherfortress.js';
+import { HUT_GAP } from '../../src/client/brain/netherquartz.js';
+import { DEBRIS } from '../../src/client/brain/netherdebris.js';
+import { clock as clockOf } from '../../src/client/brain/idlelog.js';
 import { BARTER_WAITS, KNOCK_GAP, LAVA_GAP, overDrop } from '../../src/client/brain/netherbarter.js';
 import { FROM_BUILDS, SETUP_WAITS, boxGap, boxOf, footing, walkFrom, zoneBox, type Box, type NetherZone } from '../../src/client/brain/nethersetup.js';
 import {
@@ -153,7 +158,7 @@ test.serial('a zone come in on the way (the bridge\'s scan follows the bot) is k
     return call(m, p);
   }) as GoalContext['call'];
   const r = await scoutRun(f.ctx, HOUR, () => later);
-  t.is(r.text, 'scouted 45 to the north: 1 build of others (the nearest at nether (-75, 73, 201)); the way on closed 45 out (the steps on refused: 10 within 16 of a build (nether (-75, 73, 201))); back at overworld (-562, 65, 2191)');
+  t.is(r.text, 'scouted 45 to the north: 1 build of others (the nearest at nether (-75, 73, 201)); the way on closed 45 out (the steps on refused: 10 within 16 of a build (nether (-75, 73, 201))); no tunnel on: no step on into the rock from the ground it reached (30 open ground ahead); back at overworld (-562, 65, 2191)');
   t.like(r, { gain: 1, worked: true, cameBack: true });
   walkedKindly(t, f, 'north', [ROOM_ZONE, theirs]);
   t.like(peekNether(w).sites[0], { kind: 'build', x: -75, y: 73, z: 201, leg: 'north' });
@@ -229,7 +234,7 @@ test.serial('a bearing whose ground goes no further (the south: the cliff west, 
   const { w, later, f } = await afterSetup();
   walkedLegs(w, ['north', 'north-east', 'east', 'south-east'], later);
   const text = await rung(later).run(f.ctx);
-  t.is(text, '[scout] no leg walked to the south; the way on closed 1 out (the steps on refused: 10 within 16 of a build (nether (-56, 72, 285))); back at overworld (-562, 65, 2191); back home');
+  t.is(text, '[scout] no leg walked to the south; the way on closed 1 out (the steps on refused: 10 within 16 of a build (nether (-56, 72, 285))); no tunnel on: no step on into the rock from the ground it reached (33 open ground ahead); back at overworld (-562, 65, 2191); back home');
   const n = peekNether(w);
   t.like(n.legs?.[0], { bearing: 'south', reach: 1, end: 'the way on closed 1 out (the steps on refused: 10 within 16 of a build (nether (-56, 72, 285)))', way: [at(-77, 70, 267)] });
   t.like(n, { stageTrips: 4, lastTrip: { end: 'turned back' } });
@@ -540,4 +545,276 @@ test(`the sites kept: ${SITES} at most, the newest first; past that the oldest l
   const leg: ScoutLeg = { bearing: 'east', at: T0, reach: 96, end: 'x', way: [] };
   netherOf(w).legs = [leg];
   t.regex(netherLine(w, T0), /; 1\/8 bearings scouted/);
+});
+
+// ------------------------------------------------------------------------------------------------ the tunnels (Dec 3)
+
+/** Every bearing but `bearing` walked an hour before `when` (the next leg is along it). */
+const onlyDue = (w: WorldMemory, bearing: Bearing, when: number) => walkedLegs(w, BEARINGS.map(b => b.name as Bearing).filter(b => b !== bearing), when);
+/** The same world a trip on: what the trips before dug and placed down there stands. */
+const nextTrip = (w: WorldMemory, f: Game, first: Game, now: number, opts: Parameters<typeof game>[1] = {}, before: Game[] = []) =>
+  game(w, { items: f.inv, after: { changed: [...first.changed, ...before.flatMap(b => b.changed), ...f.changed], lit: first.lit }, now, ...opts });
+/** The cells the trip dug down there. */
+const dugCells = (f: Game) => f.changed.filter(c => c.dim === NETHER && /^dug/.test(c.how)).map(c => c.at);
+const WEST = frameOf(OWN_BOX, 'west');
+/** Where the west's tunnel sets out in the test Nether: the cell of the cliff's foot north of its hut, 5 off the line (off its hut's ground). */
+const MOUTH = at(-76, 70, 261);
+
+test.serial('Dec 3 live: a leg whose walk closes 0 out (the west: the cliff its hut is dug into) tunnels on along its bearing, 1x2 through the netherrack from the furthest cell it reached off its hut, within its corridor; the tunnel kept, the leg walked, back along its own tunnel and through its own portal', async (t) => {
+  const { w, first, later, f } = await afterSetup();
+  onlyDue(w, 'west', later);
+  const text = await rung(later).run(f.ctx);
+  t.is(text, "[scout] scouted 61 to the west: nothing of note, 64 blocks of tunnel dug on from nether (-76, 70, 261); the trip's 64 blocks of tunnel dug, 61 out; back at overworld (-562, 65, 2191); back home");
+  t.true(f.said.includes('scout: the way on closed 0 out; a tunnel on to the west from nether (-76, 70, 261)'));
+  // two cells a step, the feet's and the head's, netherrack all (the cliff), each within the leg's corridor and off its
+  // hut's ground; nothing placed (no lava came)
+  const dug = dugCells(f);
+  t.is(dug.length, 2 * SCOUT_DIG_TRIP);
+  t.deepEqual(changedHere(f, first).filter(c => !/^dug/.test(c.how)), []);
+  for (const c of dug) {
+    t.true(c.z === 261 && (c.y === 70 || c.y === 71) && c.x <= -77 && c.x >= -140, k(c));
+    t.true(offLine(WEST, c) <= CORRIDOR && boxGap(OWN_BOX, cellBox(c)) > HUT_GAP, k(c));
+    t.is(netherGround()(c), 'netherrack');
+  }
+  // the tunnel kept: its mouth, a step west 64 times, open
+  const list = scoutTunnelsFor(w);
+  t.is(list.length, 1);
+  t.like(list[0], { bearing: 'west', start: MOUTH, way: 'w'.repeat(SCOUT_DIG_TRIP), at: later });
+  t.is(list[0].shut, undefined);
+  t.deepEqual(faceOf(list[0]), at(-140, 70, 261));
+  // the leg walked (its work), the way through the tunnel to its face
+  const leg = peekNether(w).legs![0];
+  t.like(leg, { bearing: 'west', reach: 61, end: "the trip's 64 blocks of tunnel dug, 61 out" });
+  t.deepEqual(leg.way.at(-1), at(-140, 70, 261));
+  t.like(peekNether(w), { stageTrips: 5, lastTrip: { end: 'clean' } });
+  // every walk careful; back from the face east along its own tunnel to its mouth, then to its hut's front room
+  t.true(netherWalks(f).every(x => x.careful));
+  const walks = netherWalks(f).map(x => x.to);
+  const back = walks.slice(walks.findIndex(p => k(p) === k(at(-140, 70, 261))) + 1);
+  const mouth = back.findIndex(p => k(p) === k(MOUTH));
+  t.true(mouth > 0);
+  for (let i = 1; i <= mouth; i++) t.true(back[i].z === 261 && back[i].x > back[i - 1].x, `${k(back[i - 1])} -> ${k(back[i])}`);
+  t.deepEqual(back.at(-1), at(-77, 70, 267));
+  t.is(f.state.dim, OVERWORLD);
+});
+
+test.serial('Dec 3: lava the dig bares is plugged with cobblestone (its own, kept), that face given up, and the tunnel turns (a block down) and goes on', async (t) => {
+  const { w, later, f } = await afterSetup([], { onDig: (p, put) => { if (k(p) === k(at(-90, 70, 261))) put(at(-90, 70, 260), 'lava'); } });
+  onlyDue(w, 'west', later);
+  const r = await scoutRun(f.ctx, HOUR, () => later);
+  t.is(r.text, "scouted 61 to the west: nothing of note, 64 blocks of tunnel dug on from nether (-76, 70, 261) (1 lava cell plugged); the trip's 64 blocks of tunnel dug, 61 out; back at overworld (-562, 65, 2191)");
+  t.true(f.did.includes('place cobblestone (-90, 70, 260)'));
+  t.is(f.get(NETHER, at(-90, 70, 260)), 'cobblestone');
+  t.true(f.said.includes('scout: lava showed by its tunnel at nether (-90, 70, 260): plugged with cobblestone: that face given up, its tunnel to the west turns'));
+  const tn = peekNether(w).scoutTunnels!;
+  t.deepEqual(tn.plugs, [at(-90, 70, 260)]);
+  t.deepEqual(tn.list[0].gaveUp, [at(-90, 70, 261)]);
+  // 13 steps west to the face by the lava, then down a block past it (not into the face given up), on west a block lower
+  t.is(tn.list[0].way, `${'w'.repeat(13)}W${'w'.repeat(SCOUT_DIG_TRIP - 14)}`);
+  t.false(scoutTunnelCells(tn.list[0]).some(c => k(c) === k(at(-90, 70, 261))));
+  t.deepEqual(faceOf(tn.list[0]), at(-140, 69, 261));
+  // never into the face given up, out or back
+  t.false(netherWalks(f).some(x => k(x.to) === k(at(-90, 70, 261))));
+});
+
+test.serial('Dec 3: no step of a tunnel within 16 of someone\'s build (the bridge\'s zone) or a portal of others (a bare one the scan makes no zone of): it stops 16 off, shut there for good, no turn round it', async (t) => {
+  const theirs: NetherZone = { x1: -120, y1: 66, z1: 250, x2: -110, y2: 80, z2: 272, markers: 30, surface: true, sample: 'stone_bricks' };
+  const { w, first, later, f } = await afterSetup([], { zones: [ROOM_ZONE, theirs] });
+  onlyDue(w, 'west', later);
+  const r = await scoutRun(f.ctx, HOUR, () => later);
+  t.is(r.text, "no leg walked to the west; its tunnel to the west shut 15 out: within 16 of someone's build or a natural structure; back at overworld (-562, 65, 2191)");
+  const dug = dugCells(f);
+  t.is(dug.length, 2 * 18);
+  for (const c of dug) t.true(boxGap(zoneBox(theirs), cellBox(c)) >= FROM_BUILDS && c.z === 261, k(c));
+  const tn = scoutTunnelsFor(w)[0];
+  t.like(tn, { way: 'w'.repeat(18), shut: "within 16 of someone's build or a natural structure" });
+  t.deepEqual(faceOf(tn), at(-94, 70, 261));
+  // (a closed leg, kept as walked: the next trip takes another bearing, and the shut face is no face to go back to)
+  t.like(peekNether(w).legs![0], { bearing: 'west', reach: 15 });
+  t.is(openFace(w, 'west'), undefined);
+  // a portal of others west of the cliff, no zone of the bridge's by it: the same 16 from its frame
+  const p = await afterSetup();
+  onlyDue(p.w, 'west', p.later);
+  netherOf(p.w).seen = { ...netherOf(p.w).seen, [NETHER]: [{ x: -112, y: 70, z: 261, axis: 'z', width: 2, height: 3 }] };
+  const r2 = await scoutRun(p.f.ctx, HOUR, () => p.later);
+  t.regex(r2.text, /its tunnel to the west shut \d+ out: within 16 of someone's build or a natural structure/);
+  const frame = boxOf(portalCells({ x: -112, y: 70, z: 261, axis: 'z', width: 2, height: 3 }));
+  for (const c of dugCells(p.f)) t.true(boxGap(frame, cellBox(c)) >= FROM_BUILDS + 1, k(c));
+  t.true(dugCells(p.f).length > 0);
+  t.deepEqual(changedHere(f, first).filter(c => !/^dug/.test(c.how)), []);
+  // a way shut by what lay ahead costs SCOUT_TUNNELS_EACH tunnels a bearing, no more: with three shut, a day on, the leg
+  // walks to the face and digs nothing
+  const tn0 = scoutTunnelsFor(w)[0];
+  netherOf(w).scoutTunnels!.list.push({ ...tn0, start: at(-76, 70, 271), at: later + 1 }, { ...tn0, start: at(-76, 70, 252), at: later + 2 });
+  const day = later + DAY;
+  onlyDue(w, 'west', day);
+  t.like(scoutBearing(w, day), { bearing: 'west' });
+  const g = nextTrip(w, f, first, day, { zones: [ROOM_ZONE, theirs] });
+  const r3 = await scoutRun(g.ctx, HOUR, () => day);
+  t.is(r3.text, "no leg walked to the west; the way on closed 15 out; its 3 tunnels to the west shut (the last: within 16 of someone's build or a natural structure); back at overworld (-562, 65, 2191)");
+  t.deepEqual(dugCells(g), []);
+});
+
+test.serial('Dec 3: the tunnel is kept and gone on with: its bearing is the next leg\'s (its face open, an hour on), the leg walks its own tunnel to the face and digs on, past the 96 a walk alone goes to', async (t) => {
+  const { w, first, later, f } = await afterSetup();
+  onlyDue(w, 'west', later);
+  await scoutRun(f.ctx, HOUR, () => later);
+  t.deepEqual(faceOf(scoutTunnelsFor(w)[0]), at(-140, 70, 261));
+  // (every other bearing walked within the day: the west's open face is due an hour after its leg)
+  const next = later + 2 * HOUR;
+  t.deepEqual(scoutBearing(w, later + SCOUT_FACE_AGAIN_MS - 1), { decline: { cause: 'unneeded', text: `every bearing scouted in the last 24 h (its tunnels' faces an hour after) (the next, the west, at ${clockOf(later + SCOUT_FACE_AGAIN_MS)})`, until: later + SCOUT_FACE_AGAIN_MS } });
+  t.deepEqual(scoutBearing(w, next), { bearing: 'west', why: "its tunnel's face open at nether (-140, 70, 261), 61 out" });
+  const g = nextTrip(w, f, first, next);
+  const r = await scoutRun(g.ctx, HOUR, () => next);
+  t.is(r.text, "scouted 125 to the west: nothing of note, 64 blocks of tunnel dug on from nether (-140, 70, 261); the trip's 64 blocks of tunnel dug, 125 out; back at overworld (-562, 65, 2191)");
+  t.true(g.said.includes('scout: on along its tunnel to the west from its face at nether (-140, 70, 261), 61 out'));
+  // the same tunnel, on from its face; nothing dug on the way to it (it walked its own tunnel)
+  const tn = scoutTunnelsFor(w);
+  t.is(tn.length, 1);
+  t.like(tn[0], { start: MOUTH, way: 'w'.repeat(2 * SCOUT_DIG_TRIP), at: next });
+  t.true(dugCells(g).every(c => c.x < -140), 'dug only past the face');
+  const walks = netherWalks(g).map(x => x.to);
+  t.true(walks.findIndex(p => k(p) === k(at(-140, 70, 261))) < walks.findIndex(p => p.x < -140));
+  t.true(peekNether(w).legs![0].reach > SCOUT_REACH);
+  t.like(peekNether(w).legs![0], { bearing: 'west', reach: 125 });
+  t.deepEqual(netherWalks(g).at(-1)?.to, at(-77, 70, 267));
+});
+
+/** A cave in the cliff west of its hut: open from x -100 to -120 (z 255..268, y 70..74), its floor and roof the netherrack's. */
+const CAVE: Blocks = [];
+for (let x = -120; x <= -100; x++) for (let z = 255; z <= 268; z++) for (let y = 70; y <= 74; y++) CAVE.push([at(x, y, z), 'air']);
+
+test.serial('Dec 3: a tunnel that breaks out into open ground: the leg walks on over it by its rules (nothing dug there), and where that closes again a new tunnel sets out from the furthest cell it reached', async (t) => {
+  const { w, later, f } = await afterSetup(CAVE);
+  onlyDue(w, 'west', later);
+  const r = await scoutRun(f.ctx, HOUR, () => later);
+  t.true(f.said.includes('scout: its tunnel to the west broke out into open ground at nether (-99, 70, 261), 20 out'));
+  t.true(f.said.includes('scout: the way on closed 41 out; a tunnel on to the west from nether (-120, 70, 266)'));
+  t.is(r.text, "scouted 82 to the west: nothing of note, 64 blocks of tunnel dug on from nether (-76, 70, 261); the trip's 64 blocks of tunnel dug, 82 out; back at overworld (-562, 65, 2191)");
+  // over the cave on foot: walks into its far end, nothing dug inside it
+  t.true(netherWalks(f).some(x => x.to.x <= -118 && x.to.x >= -120));
+  t.false(dugCells(f).some(c => c.x < -99 && c.x > -121));
+  const list = scoutTunnelsFor(w);
+  t.is(list.length, 2);
+  t.like(list[0], { start: MOUTH, way: 'w'.repeat(23), shut: 'broke out into open ground at nether (-99, 70, 261)' });
+  t.deepEqual(list[1].start, at(-120, 70, 266));
+  t.is(list[1].way, 'w'.repeat(SCOUT_DIG_TRIP - 23));
+  t.is(list[1].shut, undefined);
+  t.true(peekNether(w).legs![0].reach > 61, 'the cave walked: further than the tunnel alone');
+  // back over the cave and through the first tunnel to its hut
+  t.deepEqual(netherWalks(f).at(-1)?.to, at(-77, 70, 267));
+});
+
+test.serial('Dec 3: a natural fortress the bridge\'s scan shows from the tunnel is noted with the leg (the tunnel stops 16 off it), so the fortress trips have a fortress by a scouted way', async (t) => {
+  const fort: NetherZone = { x1: -170, y1: 60, z1: 245, x2: -150, y2: 85, z2: 280, markers: 80, surface: false, sample: 'nether_bricks', natural: 'fortress' };
+  const { w, later, f } = await afterSetup();
+  onlyDue(w, 'west', later);
+  const call = f.ctx.call;
+  (f.ctx as { call: GoalContext['call'] }).call = (async (m: string, p?: Record<string, unknown>) => {
+    // (the bridge's scan reaches 48 round the bot)
+    if (m === 'foreign.zones' && f.state.dim === NETHER) return { dimension: NETHER, zones: f.state.pos.x < -102 ? [{ ...ROOM_ZONE }, { ...fort }] : [{ ...ROOM_ZONE }] };
+    return call(m, p);
+  }) as GoalContext['call'];
+  // (before: no fortress known, and the fortress trips have nowhere to go)
+  t.is(fortressWay(w), undefined);
+  const r = await scoutRun(f.ctx, HOUR, () => later);
+  t.is(r.text, "scouted 55 to the west: a fortress at nether (-160, 72, 262) (natural), 58 blocks of tunnel dug on from nether (-76, 70, 261); its tunnel to the west shut 55 out: within 16 of someone's build or a natural structure; back at overworld (-562, 65, 2191)");
+  for (const c of dugCells(f)) t.true(boxGap(zoneBox(fort), cellBox(c)) >= FROM_BUILDS, k(c));
+  t.like(peekNether(w).sites[0], { kind: 'fortress', x: -160, y: 72, z: 262, leg: 'west' });
+  // the fortress trip's way: the west leg's waypoints, out through the tunnel, the last by the fortress
+  const fw = fortressWay(w);
+  t.like(fw, { bearing: 'west', site: at(-160, 72, 262) });
+  t.deepEqual(fw!.way[fw!.to], at(-134, 70, 261));
+  t.true(fw!.way.slice(2).every(p => p.z === 261 && p.y === 70), 'the way out is its tunnel');
+  Object.assign(netherOf(w), { stage: 3 });
+  t.notRegex(fortressReady(lookAt(f.inv, 1000, { now: later }), w)?.text ?? '', /no natural fortress/);
+});
+
+// ------------------------------------------------------------------------------------------------ the tunnels, pure
+
+test('a scouting tunnel\'s steps: level (feet and head ahead), down (head to the next floor), up (the jump\'s head room, then the two over the next cell); its way as tokens and its cells; the choices along a bearing: on level, up or down, then across (the side nearer its line first, four in a row at most)', (t) => {
+  const f = at(0, 70, 0);
+  t.deepEqual(scoutStepOf(f, { h: 'w', dy: 0 }), { dig: [at(-1, 71, 0), at(-1, 70, 0)], to: at(-1, 70, 0) });
+  t.deepEqual(scoutStepOf(f, { h: 'n', dy: -1 }), { dig: [at(0, 71, -1), at(0, 70, -1), at(0, 69, -1)], to: at(0, 69, -1) });
+  t.deepEqual(scoutStepOf(f, { h: 'e', dy: 1 }), { dig: [at(0, 72, 0), at(1, 72, 0), at(1, 71, 0)], to: at(1, 71, 0) });
+  t.deepEqual(scoutSteps('wW^nS').map(stepToken), ['w', 'W', '^n', 'S']);
+  t.deepEqual(scoutTunnelCells({ start: f, way: 'wW^n' }), [f, at(-1, 70, 0), at(-2, 69, 0), at(-2, 70, -1)]);
+  const open = scoutTunnelOpen([{ start: f, way: 'w^n' }]);
+  for (const c of [at(0, 70, 0), at(0, 71, 0), at(-1, 70, 0), at(-1, 71, 0), at(-1, 72, 0), at(-1, 72, -1), at(-1, 71, -1)]) t.true(open.has(k(c)), k(c));
+  t.is(open.size, 7);
+  // the west from its portal: on west, up first (level with where it set out), then across, the south first (its line is z 267)
+  const choice = (fr: ReturnType<typeof frameOf>, p: Pos, y: number, way = '') => tunnelChoices(fr, p, y, way).map(stepToken);
+  t.deepEqual(choice(WEST, MOUTH, 70), ['w', '^w', 'W', 's', 'n']);
+  t.deepEqual(choice(WEST, at(-90, 69, 261), 70), ['w', '^w', 'W', 's', 'n'], 'under where it set out: up first');
+  t.deepEqual(choice(WEST, at(-90, 72, 261), 70), ['w', 'W', '^w', 's', 'n'], 'over it: down first');
+  t.deepEqual(choice(WEST, MOUTH, 70, 'wwssss'), ['w', '^w', 'W'], 'four across in a row: no more');
+  // a diagonal bearing: its two headings, the one keeping nearer its line first, no step across
+  t.deepEqual(choice(frameOf(OWN_BOX, 'north-west'), at(-80, 70, 262), 70), ['w', 'n', '^w', 'W', '^n', 'N']);
+});
+
+test('a scouting tunnel\'s step rules: rock to dig (open ground is the walk\'s), its bounds (its corridor, 256 out, its heights), no ancient debris, and the debris tunnel\'s (lava within 2, a zone or a portal of others within 16, its hut); a cave beside the way is the ground it breaks out to', (t) => {
+  const rockAll = (blocks: Blocks, centre: Pos) => {
+    const m = new Map(blocks.map(([p, b]) => [k(p), b]));
+    return gridOf(p => m.get(k(p)) ?? 'netherrack', { x1: centre.x - 10, y1: centre.y - 10, z1: centre.z - 10, x2: centre.x + 10, y2: centre.y + 10, z2: centre.z + 10 });
+  };
+  const f = at(-100, 70, 261);
+  const standing: Blocks = [[f, 'air'], [at(-100, 71, 261), 'air']];
+  const v = { portal: OWN_BOX, zones: [] as Box[], placed: [] as Pos[], own: new Set([k(f), k(at(-100, 71, 261))]) };
+  const fault = (blocks: Blocks, s: ScoutStep = { h: 'w', dy: 0 }, over = {}, from = f) => scoutStepFault(rockAll([...standing, ...blocks], from), WEST, from, s, { ...v, ...over });
+  t.is(fault([]), null);
+  t.regex(fault([[at(-101, 70, 261), 'air'], [at(-101, 71, 261), 'air']]) ?? '', /^open ground ahead/);
+  t.is(fault([[at(-101, 70, 262), 'air'], [at(-101, 71, 262), 'air']]), null, 'a cave beside: the ground it breaks out to');
+  t.regex(fault([[at(-103, 71, 261), 'lava']]) ?? '', /^lava within 2 ahead/);
+  t.regex(fault([[at(-101, 70, 261), DEBRIS]]) ?? '', /^ancient debris ahead/);
+  t.regex(fault([[at(-101, 72, 261), 'gravel']]) ?? '', /it falls/);
+  t.regex(fault([], { h: 'w', dy: 0 }, { zones: [{ x1: -130, y1: 60, z1: 250, x2: -115, y2: 80, z2: 270 }] }) ?? '', /^within 16 of someone's build/);
+  t.regex(fault([], { h: 'w', dy: 0 }, {}, at(-100, 70, 279)) ?? '', /^past its corridor/);
+  t.regex(fault([], { h: 'w', dy: -1 }, {}, at(-100, 36, 261)) ?? '', /^off the heights/);
+  t.regex(fault([], { h: 'w', dy: 0 }, {}, at(-335, 70, 266)) ?? '', /^256 out from its portal/);
+  t.regex(fault([], { h: 'w', dy: 0 }, {}, at(-80, 70, 270)) ?? '', /its own hut/);
+  t.regex(fault([[at(-102, 70, 262), 'cobblestone']], { h: 'w', dy: 0 }, { placed: [at(-102, 70, 262)] }) ?? '', /^someone's cobblestone/);
+});
+
+test('the bearing: one whose tunnel\'s face is open goes before the rest walked (an hour after its leg, not a day); a shut one waits its day as any; brain.json keeps the scouting tunnels (3 a bearing, their way\'s tokens, their plugs) and lets the rest go', (t) => {
+  const w = setupWorld();
+  const n = netherOf(w);
+  Object.assign(n, { portal: { x: OWN.x, y: OWN.y, z: OWN.z }, linked: true, stage: 2 });
+  walkedLegs(w, BEARINGS.map(b => b.name), T0);
+  n.legs!.find(l => l.bearing === 'west')!.at = T0 - 2 * HOUR;
+  n.scoutTunnels = { portal: { x: OWN.x, y: OWN.y, z: OWN.z }, list: [{ bearing: 'west', start: MOUTH, way: 'www', at: T0 - HOUR }] };
+  const before = JSON.stringify(w);
+  t.deepEqual(scoutBearing(w, T0), { bearing: 'west', why: "its tunnel's face open at nether (-79, 70, 261), 96 out" });
+  t.is(JSON.stringify(w), before, 'a look only');
+  n.scoutTunnels.list[0].shut = 'lava within 2 ahead';
+  t.like(scoutBearing(w, T0), { decline: { cause: 'unneeded' } });
+  // (from another portal: none of them)
+  n.scoutTunnels.portal = { x: 0, y: 70, z: 0 };
+  delete n.scoutTunnels.list[0].shut;
+  t.like(scoutBearing(w, T0), { decline: { cause: 'unneeded' } });
+  const live = liveWorld();
+  live.nether = JSON.parse(JSON.stringify({
+    stage: 2,
+    scoutTunnels: {
+      portal: { x: 1, y: 2, z: 3 },
+      list: [
+        { bearing: 'west', start: { x: 0, y: 70, z: 0 }, way: 'ww^wWn', at: T0, gaveUp: [{ x: 1, y: 2, z: 3 }, { x: 'no' }], failed: { x: 1, y: 1, z: 1 } },
+        { bearing: 'west', start: { x: 0, y: 70, z: 1 }, way: 'w', at: T0, shut: 'x' },
+        { bearing: 'west', start: { x: 0, y: 70, z: 2 }, way: 'w', at: T0 },
+        { bearing: 'west', start: { x: 0, y: 70, z: 3 }, way: 'w', at: T0 },
+        { bearing: 'up', start: { x: 0, y: 70, z: 0 }, way: 'w', at: T0 },
+        { bearing: 'east', start: { x: 0, y: 70, z: 0 }, way: 'wx', at: T0 },
+        { bearing: 'east', way: 'w', at: T0 }
+      ],
+      plugs: [{ x: 5, y: 6, z: 7 }, 'no']
+    }
+  }));
+  const st = netherOf(live).scoutTunnels!;
+  t.deepEqual(st.portal, { x: 1, y: 2, z: 3 });
+  t.is(st.list.length, 3);
+  t.deepEqual(st.list[0], { bearing: 'west', start: { x: 0, y: 70, z: 0 }, way: 'ww^wWn', at: T0, gaveUp: [{ x: 1, y: 2, z: 3 }], failed: { x: 1, y: 1, z: 1 } });
+  t.like(st.list[1], { shut: 'x' });
+  t.deepEqual(st.plugs, [{ x: 5, y: 6, z: 7 }]);
+  const none = liveWorld();
+  none.nether = JSON.parse(JSON.stringify({ stage: 2, scoutTunnels: { list: [] } }));
+  t.is(netherOf(none).scoutTunnels, undefined);
 });
