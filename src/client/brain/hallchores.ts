@@ -1365,6 +1365,52 @@ async function placeSite(ctx: GoalContext, cell: Pos, item: string): Promise<voi
 }
 
 /**
+ * The lecterns standing in the hall's room (up to two above its floor) other than its own (`cell`), highest first: a
+ * villager whose lectern is dug keeps its job by any other it can reach. On Dec 3 three such stood by the hall's and the
+ * lock's gates, put down by Baritone's gate clicks with a lectern in hand (the guard refuses those since 045d44a); the
+ * two inside, at (-557, 63, 2133) and (-557, 64, 2133), held the librarian, and every reroll ended "kept its job with the
+ * lectern gone", the hall's own lectern out and its put-back refused by the server (the villager at its cell).
+ */
+async function strayLecterns(ctx: GoalContext, cell: Pos): Promise<Pos[]> {
+  const h = hallBox(ctx.world);
+  if (!h) return [];
+  const x = h.x + 1, y = h.y + 1, z = h.z + 1, width = h.width - 2, height = 3, length = h.length - 2;
+  const r = await ctx.call<{ blocks?: (string | null)[] }>('world.region', { x, y, z, width, height, length }).catch(() => undefined);
+  if (!Array.isArray(r?.blocks)) return [];
+  const out: Pos[] = [];
+  for (let dy = height - 1; dy >= 0; dy--) for (let dz = 0; dz < length; dz++) for (let dx = 0; dx < width; dx++) {
+    // (x fastest, then z, then y: as world.region gives a box)
+    const b = r.blocks[dx + width * (dz + length * dy)];
+    const p = { x: x + dx, y: y + dy, z: z + dz };
+    if (b && idOf(b) === 'lectern' && keyOf(p) !== keyOf(block(cell))) out.push(p);
+  }
+  return out;
+}
+
+/** Dig the stray lecterns (strayLecterns) by hand, each with every gate read shut (jobBreakOk), and pick their drops up. */
+async function digStrays(ctx: GoalContext, strays: Pos[]): Promise<void> {
+  const floor = hallBox(ctx.world)!.y + 1;
+  for (const p of strays) {
+    if (ctx.signal.aborted) throw new Error('aborted');
+    const near = { x: p.x, y: floor, z: p.z };
+    await walkTo(ctx, near, 2);
+    if (await jobBreakOk(ctx, true)) {
+      await walkTo(ctx, near, 2);
+      const open = await jobBreakOk(ctx, false);
+      if (open) throw new Error(`the stray lectern at ${fmt(p)} is not dug with a gate open: ${open}`);
+    }
+    const r = await ctx.call<{ dug?: boolean; reason?: string }>('dig.here', { ...p, timeoutMs: 15_000 }, 25_000).catch(e => ({ dug: false, reason: (e as Error).message }));
+    if (!r.dug && r.reason !== 'air') throw new Error(`the stray lectern at ${fmt(p)} did not come out: ${r.reason ?? 'not dug'}`);
+  }
+  // (the drops fall to the floor: into each cell for them)
+  for (const c of new Set(strays.map(p => `${p.x},${p.z}`))) {
+    const [x, z] = c.split(',').map(Number);
+    await pause(HALL_WAITS.dropMs);
+    await ctx.call('goto', { x, y: floor, z, range: 0, careful: true, timeoutMs: 15_000 }, 25_000).catch(() => undefined);
+  }
+}
+
+/**
  * Break a job site and pick it up: dug by hand from the cell in front (dig.here: a block, never anything else; a villager
  * is no block and is never hit), only when it is that site (another block in its cell is someone's: an improvement
  * run's, left alone), and never with a gate open: every gate between the hall and the yard is read shut immediately
@@ -1466,7 +1512,17 @@ async function rollChore(ctx: GoalContext, first: HallVillager): Promise<string>
     if (end) return `rerolled the librarian ${rerolled} times (${lib.rolls} rolls in all), no Mending yet: ${end}`;
     // the reroll: the lectern out (never with a gate open: breakSite), the job gone, the lectern back, a librarian again
     await breakSite(ctx, cell, 'lectern');
-    const gone = await jobGone(ctx, v.id);
+    let gone = await jobGone(ctx, v.id);
+    if (!gone) {
+      // kept by another lectern in the room (Dec 3: three strays a gate click with the lectern in hand put down, two
+      // inside by the gate, and every reroll since ended here, the put-back refused besides): those dug, gates shut
+      const strays = await strayLecterns(ctx, cell);
+      if (strays.length) {
+        say(ctx, `librarian: the villager (${v.id}) kept its job by ${strays.length} stray lectern(s) in the hall at ${strays.map(fmt).join(', ')}: dug`);
+        await digStrays(ctx, strays);
+        gone = await jobGone(ctx, v.id);
+      }
+    }
     if (!gone) {
       // kept with the lectern out (Nov 29: 4 times in a run, the same frost_walker read back each time): no reroll, nor
       // any while whatever holds the job holds it (another job site in reach, or a trade): the lectern back, the offers

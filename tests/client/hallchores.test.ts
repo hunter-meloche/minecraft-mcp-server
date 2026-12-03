@@ -95,13 +95,15 @@ const flint = (index: number): TradeOffer => ({ index, costA: { name: 'gravel', 
  * `refuse`: that many place-blocks the server does not take (a villager in the cell), before the rest go down.
  * `stuck`: the bridge's own click (useOn) on the gate does nothing (something holds it open).
  */
-function hallAt(world: WorldMemory, villagers: V[], items: InventoryItem[], opts: { librarians?: TradeOffer[][]; fletchers?: TradeOffer[][]; keepsJob?: boolean; strict?: boolean; refuse?: number; stuck?: boolean } = {}) {
+function hallAt(world: WorldMemory, villagers: V[], items: InventoryItem[], opts: { librarians?: TradeOffer[][]; fletchers?: TradeOffer[][]; keepsJob?: boolean; strict?: boolean; refuse?: number; stuck?: boolean; strays?: Pos[] } = {}) {
   const calls: string[] = [];
   const lines: string[] = [];
   const blocks = new Map<string, string>([[k(FLETCHING), 'fletching_table'], [k(GATE), 'oak_fence_gate[facing=south,open=false]']]);
   for (const b of hallBeds(world)) { blocks.set(k(b.head), 'white_bed[part=head]'); blocks.set(k(b.foot), 'white_bed[part=foot]'); }
   // a librarian there already has its lectern
   if (villagers.some(v => v.profession === 'librarian')) blocks.set(k(LECTERN), 'lectern');
+  for (const p of opts.strays ?? []) blocks.set(k(p), 'lectern[facing=east,has_book=false,powered=false]');
+  const strayStands = () => (opts.strays ?? []).some(p => blocks.has(k(p)));
   const libs = [...(opts.librarians ?? [])], flets = [...(opts.fletchers ?? [])];
   let open: V | undefined;
   let here = { x: -555.5, y: 63, z: 2150.5 };
@@ -132,7 +134,7 @@ function hallAt(world: WorldMemory, villagers: V[], items: InventoryItem[], opts
     for (const [cell, job, offers] of [[LECTERN, 'librarian', libs], [FLETCHING, 'fletcher', flets]] as const) {
       const site = blocks.get(k(cell)) === (job === 'librarian' ? 'lectern' : 'fletching_table');
       const holder = villagers.find(v => v.profession === job);
-      if (!site && holder && !opts.keepsJob && !(holder.xp ?? 0) && (holder.level ?? 1) <= 1) { holder.profession = 'none'; delete holder.offers; }
+      if (!site && holder && !opts.keepsJob && !(job === 'librarian' && strayStands()) && !(holder.xp ?? 0) && (holder.level ?? 1) <= 1) { holder.profession = 'none'; delete holder.offers; }
       if (site && !villagers.some(v => v.profession === job)) {
         const free = villagers.find(v => !v.baby && v.profession === 'none');
         if (free) { free.profession = job; free.offers = offers.shift() ?? []; }
@@ -155,7 +157,13 @@ function hallAt(world: WorldMemory, villagers: V[], items: InventoryItem[], opts
         if (drop) { drops.delete(k(cellOf())); give(drop, 1); }
         return { arrived: true };
       }
-      if (m === 'world.region') return { blocks: [blocks.get(k(p as unknown as Pos)) ?? 'minecraft:air'] };
+      if (m === 'world.region') {
+        // a box as the bridge gives it: x fastest, then z, then y
+        const [w, h, l] = [Number(p.width ?? 1), Number(p.height ?? 1), Number(p.length ?? 1)];
+        const out: string[] = [];
+        for (let y = 0; y < h; y++) for (let z = 0; z < l; z++) for (let x = 0; x < w; x++) out.push(blocks.get(k({ x: Number(p.x) + x, y: Number(p.y) + y, z: Number(p.z) + z })) ?? 'minecraft:air');
+        return { blocks: out };
+      }
       if (m === 'useOn') {
         // the bridge's own click, from where the bot stands: a gate is toggled
         const b = blocks.get(k(p as unknown as Pos));
@@ -864,6 +872,27 @@ test('a librarian that keeps its job with the lectern out (Nov 29: 4 rerolls in 
   t.like(world.hallChores!.librarian, { rolls: 6, today: 1, read: true, id: 2 });
   t.is(world.hallChores!.failed?.roll, T0);
   t.not(choreOf(chorePlan(snap([], { now: T0 + MINUTE }), world)), 'roll');
+});
+
+test('a librarian kept on by stray lecterns in the hall (Dec 3: two by the gate, put down by gate clicks with a lectern in hand, held it through every reroll): they are dug with the gates shut, and the reroll goes on', async (t) => {
+  const world = fiveBeds();
+  const vs = [villager(1, 'fletcher', { x: -552.5, y: 63, z: 2129.5 }, { offers: [sticks(0)] }), villager(2, 'librarian', { x: -554.5, y: 63, z: 2129.5 }, { offers: [paper(0), shelf(1)] })];
+  noteHall(world, vs.map(seenOf), T0);
+  hallChoresOf(world).librarian = { state: 'rolling', id: 2, read: true, rolls: 6, day: 7, today: 1, bought: 0 };
+  const strays = [{ x: -557, y: 63, z: 2133 }, { x: -557, y: 64, z: 2133 }];
+  const h = hallAt(world, vs, [], { strays, librarians: Array.from({ length: 6 }, () => [paper(0), shelf(1)]) });
+  const out = await hallChoresGoal.run(h.ctx);
+  t.regex(out, /^rerolled the librarian \d+ times/);
+  t.true(h.lines.includes('librarian: the villager (2) kept its job by 2 stray lectern(s) in the hall at (-557, 64, 2133), (-557, 63, 2133): dug'));
+  // the higher first, both gone, the hall's own back in its cell
+  const digs = h.calls.filter(c => c.startsWith('dig.here'));
+  t.deepEqual(digs.slice(1, 3), ['dig.here -557,64,2133', 'dig.here -557,63,2133']);
+  for (const p of strays) t.false(h.blocks.has(k(p)));
+  t.is(h.blocks.get(k(LECTERN)), 'lectern');
+  t.true(world.hallChores!.librarian!.rolls > 6);
+  t.is(world.hallChores!.failed?.roll, undefined);
+  // the gate read shut before each stray was dug
+  t.regex(h.blocks.get(k(GATE))!, /open=false/);
 });
 
 test('a lectern no villager takes: its wait counted from when it went down, the decline names it (not its makings), and after a few runs with no taker the chore is passed over', async (t) => {
