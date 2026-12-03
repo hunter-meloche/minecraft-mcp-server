@@ -1627,6 +1627,12 @@ async function buyChore(ctx: GoalContext, v: HallVillager): Promise<string> {
       lib.outAt = ctx.s.now;
       return `Mending sold out (${mend.uses}/${mend.maxUses}): waiting for a restock`;
     }
+    // the price risen since the last read (demand after a buy): the emeralds were carried for the old one, and the
+    // trade failed short of them, the chore then passed over for CHORE_FAIL_WAIT. On Dec 3 (16:01Z) a buy carried 35
+    // for an offer gone up to 36 ("short of emerald: needs 36, has 35") and no Mending was bought for 2 hours with 64
+    // emeralds in hand. With the new price kept, the plan carries enough next time (or waits for the sticks)
+    const carriedNow = carried(await inventory(ctx), 'emerald');
+    if (carriedNow < lib.price) return `Mending's price rose to ${lib.price} emeralds (${carriedNow} carried): bought next with the new price`;
     done = await ctx.call<TradeDone>('trade.do', { index: mend.index, times: 1, result: 'enchanted_book', enchantment: 'mending' }, 30_000);
   } finally {
     await brainRun.exit(() => ctx.call('trade.close', {})).catch(() => undefined);

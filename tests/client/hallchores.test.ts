@@ -611,6 +611,24 @@ test('Mending bought: the emeralds and a book carried, the Mending offer alone t
   t.deepEqual(NO_HIT(h.calls), []);
 });
 
+test('Mending\'s price risen since the last read: nothing traded, no failure kept, the new price read for the next plan (Dec 3: carried 35 for 36, then 2 hours passed over)', async (t) => {
+  const world = fiveBeds();
+  const lib = villager(2, 'librarian', { x: -554.5, y: 63, z: 2129.5 }, { offers: [shelf(0), book(1, [{ name: 'mending', level: 1 }], 36)] });
+  noteHall(world, [lib].map(seenOf), T0);
+  hallChoresOf(world).librarian = { state: 'mending', id: 2, read: true, rolls: 9, day: 7, today: 8, bought: 1, price: 35 };
+  const items: InventoryItem[] = [{ ...PICK }, { slot: 1, name: 'emerald', count: 35 }, { slot: 2, name: 'book', count: 2 }];
+  t.like(chorePlan(snap(items), world), { chore: 'buy', want: 'buy Mending (35 emeralds and a book): 3 more wanted' });
+  const h = hallAt(world, [lib], items);
+  t.is(await hallChoresGoal.run(h.ctx), 'Mending\'s price rose to 36 emeralds (35 carried): bought next with the new price');
+  t.deepEqual(h.calls.filter(c => c.startsWith('trade.do')), []);
+  t.is(world.hallChores!.librarian!.price, 36);
+  t.is(world.hallChores!.failed?.buy, undefined, 'not passed over for CHORE_FAIL_WAIT');
+  t.is(h.items.find(i => i.name === 'emerald')?.count, 35, 'nothing spent');
+  // the next plan: short at the new price, it waits (the sticks next); with enough, it buys at 36
+  t.regex(JSON.stringify(chorePlan(snap(h.items), world)), /Mending offered for 36 emeralds: 35 there/);
+  t.like(chorePlan(snap([...h.items, { slot: 6, name: 'emerald', count: 29 }]), world), { chore: 'buy', want: 'buy Mending (36 emeralds and a book): 3 more wanted' });
+});
+
 test('the Mending offer gone at the buy (another librarian, or new ids after a restart): nothing traded, its offers read again', async (t) => {
   const world = fiveBeds();
   const lib = villager(2, 'librarian', { x: -554.5, y: 63, z: 2129.5 }, { offers: [paper(0), shelf(1)] });
