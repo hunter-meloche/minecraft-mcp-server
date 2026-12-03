@@ -409,22 +409,28 @@ class Tour {
         score.set(si, (score.get(si) ?? 0) + weight(this.tasks[i]));
       }
     };
+    const pick = (hop: boolean): Tried | undefined => {
+      const costOf = (si: number) => hop ? flat(run.pos, run.v.at(si)) * WALK * 1.5 + Math.abs(run.pos.y - run.v.at(si).y) : walk.cost[si];
+      const ranked = [...score].map(([si, sc]) => ({ si, r: sc / (costOf(si) + opts.overhead) }))
+        .sort((a, b) => b.r - a.r || a.si - b.si);
+      let best: Tried | undefined, bestR = -1, good = 0;
+      for (let k = 0; k < ranked.length && k < 400 && good < opts.candidates; k++) {
+        const tried = this.chain(ranked[k].si, costOf(ranked[k].si), hop, removal);
+        if (!tried) continue;
+        good++;
+        const r = tried.work / (tried.cost + opts.overhead);
+        if (r > bestR) { best = tried; bestR = r; }
+      }
+      return best;
+    };
     add(true);
-    let hop = false;
+    let best = score.size ? pick(false) : undefined;
     // getting to a new object it can't walk to (across water, say): the way there is Baritone's to find. Within an
-    // object, work it can't walk to is climbed to instead (a hop onto a roof is no way at all)
-    if (!score.size && !this.started && !descent(run.v, run.pos)) { add(false); hop = score.size > 0; }
-    const costOf = (si: number) => hop ? flat(run.pos, run.v.at(si)) * WALK * 1.5 + Math.abs(run.pos.y - run.v.at(si).y) : walk.cost[si];
-    const ranked = [...score].map(([si, sc]) => ({ si, r: sc / (costOf(si) + opts.overhead) }))
-      .sort((a, b) => b.r - a.r || a.si - b.si);
-    let best: Tried | undefined, bestR = -1, good = 0;
-    for (let k = 0; k < ranked.length && k < 400 && good < opts.candidates; k++) {
-      const tried = this.chain(ranked[k].si, costOf(ranked[k].si), hop, removal);
-      if (!tried) continue;
-      good++;
-      const r = tried.work / (tried.cost + opts.overhead);
-      if (r > bestR) { best = tried; bestR = r; }
-    }
+    // object, work it can't walk to is climbed to instead (a hop onto a roof is no way at all). Also when the spots it
+    // can walk to are near the work but see none of it: on Dec 3 a well's work box reached into the villager hall, the
+    // entry (the box's side nearest home) fell inside the hall, its spots by the hall's wall were within reach of the
+    // well through the wall, and with them counted no hop was tried: all 25 cells "out of reach from anywhere"
+    if (!best && !this.started && !descent(run.v, run.pos)) { score.clear(); add(false); if (score.size) best = pick(true); }
     return best;
   }
 

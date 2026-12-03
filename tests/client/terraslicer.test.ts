@@ -304,3 +304,17 @@ test('slice: a cell the job gave up on takes no scaffold either: the post over i
   t.deepEqual(replay(holed, path).problems, []);
   t.true(path.stations.flatMap(s => s.actions).some(a => a.op === 'place' && a.at.y === 64 && a.at.x === 0 && a.at.z === 0 && a.ref !== 'down'));
 });
+
+test('slice: walked in by a shut room at the box\'s edge whose spots are within reach of the work through its wall: it hops to the work, not "out of reach from anywhere" (the well by the villager hall, Dec 3)', t => {
+  // a stone room on the box's south edge (nearest home, so the entry falls inside it), its north wall 2 from the work
+  const v = new Voxels(BOX, flat(BOX));
+  for (let y = 64; y <= 66; y++) for (let z = 12; z <= 15; z++) for (let x = 0; x <= 4; x++) {
+    if (x === 0 || x === 4 || z === 12) v.set({ x, y, z }, 'stone');
+  }
+  for (let z = 12; z <= 15; z++) for (let x = 0; x <= 4; x++) v.set({ x, y: 67, z }, 'stone');
+  const cells = cuboid({ x: 1, y: 64, z: 10 }, { x: 3, y: 64, z: 10 }, 'cobblestone');
+  const { path } = sliceAndCheck(t, v, cells, { x: 2, y: 64, z: 60 });
+  t.deepEqual(path.stuck, [], 'every cell done');
+  t.is(path.stats.place, 3);
+  t.true(path.stats.hops > 0, 'the first station is a walk Baritone finds, out of the room and round');
+});
