@@ -84,6 +84,12 @@ export const TUNNEL_BAND = { low: 8, best: 15, high: 22 } as const;
  * by them), no magma (it burns, and lava is by it), nothing anyone put there.
  */
 const ROCK = /^(netherrack|basalt|smooth_basalt|blackstone|nether_quartz_ore)$/;
+/**
+ * And the scouting's tunnels (`caves`) through soul sand and soul soil too: neither falls, and a soul sand valley's
+ * ground is mostly them (a west tunnel shut at its first soul sand, Dec 4); the caves by them are what a scouting tunnel
+ * digs to break out into anyway, and the lava and drop rules still hold round them.
+ */
+const SOUL = /^(soul_sand|soul_soil)$/;
 /** Its trunks' mouths: within this of its portal (across the ground), and this far from another trunk's mouth. */
 export const MOUTH_RADIUS = 12;
 const TRUNK_GAP = 8;
@@ -209,7 +215,8 @@ export function stepFault(g: Grid, f: Pos, h: Heading, down: boolean, v: TunnelV
  * netherscout.ts): the cells `dig` dug from where it stands (`f`) to stand in `to`. `caves`: the scouting's, which digs
  * to break out into open ground: a cell ahead already open is nothing to dig, and an open cell beside the way is the
  * ground it goes on over; instead the cell it lands on may stand at no drop's edge (the walks' rule), and nothing beside
- * the way may be a portal. Its own tunnel ahead (a loop) is refused either way. `hut`: the scouting's tunnel out of its
+ * the way may be a portal, and it digs soul sand and soul soil as well as the rock (SOUL). Its own tunnel ahead (a loop)
+ * is refused either way. `hut`: the scouting's tunnel out of its
  * hut (netherscout.ts hutFault judged its cells first): no rule of HUT_GAP round its portal, and the hut's shell cells
  * (`shell`, keys) may be its own cobblestone as well as the rock.
  */
@@ -228,7 +235,7 @@ export function digFault(g: Grid, f: Pos, step: { dig: Pos[]; to: Pos }, v: Tunn
       if (v.holes?.has(cellKey(c))) continue;
       if (v.own.has(cellKey(c))) return `its own tunnel ahead at nether ${fmt(c)}`;
       if (!opts.caves && !mouthGround(c)) return `a cave ahead at nether ${fmt(c)}`;
-    } else if (!ROCK.test(b) && b !== DEBRIS && !(opts.hut?.shell.has(cellKey(c)) && (PLUG as readonly string[]).includes(b))) return `${b} ahead at nether ${fmt(c)} (it tunnels through netherrack, basalt and blackstone only)`;
+    } else if (!ROCK.test(b) && b !== DEBRIS && !(opts.caves && SOUL.test(b)) && !(opts.hut?.shell.has(cellKey(c)) && (PLUG as readonly string[]).includes(b))) return `${b} ahead at nether ${fmt(c)} (it tunnels through netherrack, basalt and blackstone${opts.caves ? ', soul sand and soul soil' : ''} only)`;
   }
   const lava = lavaAhead(g, dig, to);
   if (lava) return lava;

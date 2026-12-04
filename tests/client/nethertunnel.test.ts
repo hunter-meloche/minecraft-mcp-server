@@ -3,7 +3,7 @@ import type { InventoryItem } from '../../src/client/tools.js';
 import type { Pos, WorldMemory } from '../../src/client/brain/memory.js';
 import {
   BRANCH_GAP, BRANCH_LONG, DEBRIS_WANT, MOUTH_RADIUS, SPIRAL_SIDE, TRUNKS, TRUNK_LEVEL, TUNNEL_BAND, TUNNEL_RADIUS, TUNNEL_TRIP, TUNNEL_WAITS,
-  baredDebris, chooseMouth, debrisHome, lavaAhead, nextHeadings, stepFault, stepOf, tunnelCells, tunnelOpen, tunnelOpenAt, tunnelPlan, tunnelReady, tunnelRun, tunnelsFor, wayTo,
+  baredDebris, chooseMouth, debrisHome, digFault, lavaAhead, nextHeadings, stepFault, stepOf, tunnelCells, tunnelOpen, tunnelOpenAt, tunnelPlan, tunnelReady, tunnelRun, tunnelsFor, wayTo,
   type TunnelView
 } from '../../src/client/brain/nethertunnel.js';
 import { BARTER_WAITS, LAVA_GAP, barterGround } from '../../src/client/brain/netherbarter.js';
@@ -223,6 +223,12 @@ test('stepFault: plain rock will do; lava or fire within 2 ahead (and 3 under wh
   t.is(fault([[at(1, 15, 0), 'nether_gold_ore']]), 'nether_gold_ore ahead at nether (1, 15, 0) (it tunnels through netherrack, basalt and blackstone only)');
   t.is(fault([[at(1, 15, 0), 'soul_sand']]), 'soul_sand ahead at nether (1, 15, 0) (it tunnels through netherrack, basalt and blackstone only)');
   for (const b of ['basalt', 'blackstone', 'nether_quartz_ore', DEBRIS]) t.is(fault([[at(1, 15, 0), b]]), null, b);
+  // the scouting's tunnels (caves) dig soul sand and soul soil too (a west scout tunnel shut at its first soul sand, Dec 4); the debris tunnels still do not
+  const caves = (blocks: Blocks) => digFault(rock([...opened(LEVEL), ...blocks]), f, stepOf(f, 'e', false), v, { caves: true });
+  for (const b of ['soul_sand', 'soul_soil']) t.is(caves([[at(1, 15, 0), b], [at(1, 16, 0), b]]), null, `${b} in a scouting tunnel`);
+  t.is(fault([[at(1, 15, 0), 'soul_soil']]), 'soul_soil ahead at nether (1, 15, 0) (it tunnels through netherrack, basalt and blackstone only)');
+  t.is(caves([[at(1, 15, 0), 'nether_gold_ore']]), 'nether_gold_ore ahead at nether (1, 15, 0) (it tunnels through netherrack, basalt and blackstone, soul sand and soul soil only)');
+  t.is(caves([[at(1, 15, 0), 'soul_sand'], [at(3, 15, 0), 'soul_fire']]), `lava within ${LAVA_GAP} ahead at nether (3, 15, 0)`, 'soul fire by it is lava');
   t.is(fault([[at(3, 16, 0), 'cobblestone']], { placed: [at(3, 16, 0)] }), 'someone\'s cobblestone by the way at nether (3, 16, 0)');
   t.is(fault([], { zones: [{ x1: 10, y1: 10, z1: -5, x2: 20, y2: 20, z2: 5 }] }), `within ${FROM_BUILDS} of someone's build or a natural structure`);
   t.is(fault([], { zones: [{ x1: 17, y1: 10, z1: -5, x2: 20, y2: 20, z2: 5 }] }), null, '16 off');

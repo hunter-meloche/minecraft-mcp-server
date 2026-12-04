@@ -16,7 +16,7 @@
  * - where the walk closes (the way on refused by those rules: from Nov 22 every leg closed 0-2 out on the terraces by
  *   its hut, lava and fire on them and the community's portal's 16 to the east, so no fortress was ever found), a 1x2
  *   tunnel dug on along the bearing by the debris tunnel's rules (nethertunnel.ts digFault: through netherrack, basalt
- *   and blackstone only, no lava or fire within 2, nothing that falls over it, a firm floor, 16 from every zone and
+ *   and blackstone, and soul sand and soul soil, only; no lava or fire within 2, nothing that falls over it, a firm floor, 16 from every zone and
  *   others' portals, off its hut's ground, 2 from cobblestone not its own; each step on a fresh read of the ground round
  *   it), from the cell furthest out the walk reached into a face of rock (where none off its hut's ground will do: out of
  *   its hut, from its room or the cell outside its door, through its wall by one 1x2 opening into the cliff it is dug
@@ -408,7 +408,7 @@ export function stepBounds(fr: ScoutFrame, step: { dig: Pos[]; to: Pos }): strin
  * Why a step of a leg's tunnel may not be dug, pure, or null: its bounds (stepBounds), an ancient debris in the way (the
  * debris tunnel's, with a diamond pickaxe: any other drops nothing and takes a minute), then the debris tunnel's rules
  * (nethertunnel.ts digFault, with its caves: a cave is the open ground it digs to reach): its hut's ground, FROM_BUILDS
- * from every zone and others' portals, through netherrack, basalt and blackstone only, no lava or fire within
+ * from every zone and others' portals, through netherrack, basalt, blackstone, soul sand and soul soil only, no lava or fire within
  * LAVA_GAP, nothing that falls over it, a firm floor, at no drop's edge, PLACED_GAP from cobblestone not its own. `hut`:
  * a tunnel out of its hut (its mouth one of `walls.mouths`), whose step is the hut's rules' (hutFault) instead of its
  * hut's ground, its shell's cells its own cobblestone or the rock; `opening`: the tunnel's first step, the one that may cut its wall.
