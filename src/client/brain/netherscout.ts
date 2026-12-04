@@ -191,19 +191,33 @@ export function aheadBox(f: ScoutFrame, from: number, to: number, y: number): Bo
  * portal to SCOUT_REACH out (`reach`: SCOUT_FAR on a bearing it has tunnelled), and by the barter's rules (netherbarter.ts barterGround): FROM_BUILDS (16) from every
  * zone, no lava or fire within LAVA_GAP, at no drop's edge. Each cell judged once on the ground it was read on.
  */
-export function scoutGround(g: Grid, f: ScoutFrame, zones: Box[], reach = SCOUT_REACH): (p: Pos) => boolean {
+export function scoutGround(g: Grid, f: ScoutFrame, zones: Box[], reach = SCOUT_REACH, own: Set<string> = new Set()): (p: Pos) => boolean {
   const judged = new Map<string, boolean>();
   return p => {
     const k = cellKey(p);
     let ok = judged.get(k);
     if (ok === undefined) {
       const out = outAlong(f, p);
-      ok = out >= -SCOUT_BEHIND && out <= reach && offLine(f, p) <= CORRIDOR && !zones.some(z => boxGap(z, cellBox(p)) < FROM_BUILDS) &&
-        !lavaBy(g, p) && !overDrop(g, p);
+      const bounds = out >= -SCOUT_BEHIND && out <= reach && offLine(f, p) <= CORRIDOR && !zones.some(z => boxGap(z, cellBox(p)) < FROM_BUILDS);
+      // (its own tunnel's cells: judged as they were dug (no lava within 2, a firm floor, no drop's edge) and lava bared
+      // since plugged; walked again whatever the read round them (unread ground counts as lava to lavaBy, and the read
+      // may stop short of a long tunnel), refused only for lava or fire touching them. Live Dec 4 12:59Z the walk to the
+      // west tunnel's face "closed 5 out" at its mouth and a second tunnel was begun from the same mouth)
+      if (own.has(k)) ok = bounds && !touchingFire(g, p);
+      else ok = bounds && !lavaBy(g, p) && !overDrop(g, p);
       judged.set(k, ok);
     }
     return ok;
   };
+}
+
+/** Lava or fire in a cell beside (or over) one, as read (unread is not fire here: its own tunnel's cells only). */
+function touchingFire(g: Grid, p: Pos): boolean {
+  for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0], [0, 2, 0], [0, -1, 0], [1, 1, 0], [-1, 1, 0], [0, 1, 1], [0, 1, -1]]) {
+    const b = blockAt(g, { x: p.x + dx, y: p.y + dy, z: p.z + dz });
+    if (b && /^(lava|fire|soul_fire)$/.test(b)) return true;
+  }
+  return false;
 }
 
 /**
@@ -710,7 +724,8 @@ export async function scoutRun(ctx: GoalContext, budgetMs: number, now: () => nu
   let g = await readGround(ctx, aheadBox(f, -SCOUT_BEHIND, SEGMENT, floorOf(me).y));
   const seenZones = new Map<string, NetherZone>();
   let zones: Box[] = [];
-  let may = scoutGround(g, f, zones, legReach);
+  const ownWay = () => scoutTunnelOpen(scoutTunnelsFor(world));
+  let may = scoutGround(g, f, zones, legReach, ownWay());
   /** a cell at no drop's edge within KNOCK_GAP (the walks' first choice, the only one while a ghast is watched), each judged once on the ground it was read on */
   let knocks = new Map<string, boolean>();
   const knockSafe = (p: Pos) => {
@@ -732,7 +747,7 @@ export async function scoutRun(ctx: GoalContext, budgetMs: number, now: () => nu
       const k = `${b.x1},${b.y1},${b.z1},${b.x2},${b.y2},${b.z2}`;
       if (!seenZones.has(k)) { seenZones.set(k, z); more = true; }
     }
-    if (more) { zones = [...seenZones.values()].map(zoneBox); may = scoutGround(g, f, zones, legReach); }
+    if (more) { zones = [...seenZones.values()].map(zoneBox); may = scoutGround(g, f, zones, legReach, ownWay()); }
     return true;
   };
   /** the lava cells of every read on the leg (its lakes, counted once at its end: a lake two reads saw is one) */
@@ -828,7 +843,7 @@ export async function scoutRun(ctx: GoalContext, budgetMs: number, now: () => nu
     const t = outAlong(f, at);
     g = await readGround(ctx, aheadBox(f, Math.max(-SCOUT_BEHIND, t - SEG_BACK), Math.min(legReach, t + SEGMENT), at.y));
     if (ctx.signal.aborted) throw new Error('aborted');
-    may = scoutGround(g, f, zones, legReach);
+    may = scoutGround(g, f, zones, legReach, ownWay());
     knocks = new Map();
     noteLava(g);
     noteDebris(g);
@@ -891,6 +906,14 @@ export async function scoutRun(ctx: GoalContext, budgetMs: number, now: () => nu
       // by lava or someone's build's 16 costs a few tunnels, not one a day; those that broke out or were left behind are
       // let go first)
       const kept = mineAll.filter(x => !letGo(x));
+      // (a face of its own still open that the walk did not come to: no second tunnel beside it (live Dec 4 12:59Z one
+      // was begun from the same mouth); the next trip tries the face again)
+      const notReached = mineAll.find(x => !x.shut);
+      if (notReached) {
+        end = closed;
+        tunnelNote = `its tunnel's face ${toward} at nether ${fmt(faceOf(notReached))} not reached: no second tunnel begun`;
+        return 'end';
+      }
       if (kept.length >= SCOUT_TUNNELS_EACH) {
         end = closed;
         const last = [...kept].sort((a, b) => b.at - a.at)[0];
@@ -1038,8 +1061,20 @@ export async function scoutRun(ctx: GoalContext, budgetMs: number, now: () => nu
       if (hot && /not loaded/.test(hot)) { end = `the ground by its tunnel's face at nether ${fmt(fc)} not loaded, ${out()} out`; return 'end'; }
       if (hot) { giveUp(hot); continue; }
       // the step
-      const w = await walkAlong(ctx, [fc, step.to], 1);
+      let w = await walkAlong(ctx, [fc, step.to], 1);
       if (w === 'gone') { gone = true; return 'end'; }
+      // (Baritone's careful walk will not always take one step into a cell just dug in its own 1x2 tunnel: live Dec 4
+      // 11:56Z and 13:01Z "could not step to nether (...)" at the face, twice. The tunnel is its own and judged: steered
+      // straight into the cell's middle (a hop for a step up, crouched for a level or up step so no edge is gone over),
+      // and the cell it stands in read back)
+      if (w === 'stuck') {
+        await ctx.call('steer', { x: step.to.x + 0.5, y: step.to.y, z: step.to.z + 0.5, within: 0.3, sneak: s.dy >= 0 && s.dy !== 1, timeoutMs: 4000 }, 8000).catch(() => undefined);
+        if (ctx.signal.aborted) throw new Error('aborted');
+        const st = await ctx.status().catch(() => undefined);
+        const now3 = st?.position ? floorOf(st.position) : undefined;
+        if (!(await inNether(ctx))) { gone = true; return 'end'; }
+        if (now3 && same(now3, step.to)) w = 'ok';
+      }
       if (w !== 'ok') {
         const why = `could not step to nether ${fmt(step.to)}`;
         if (tt.failed && same(tt.failed, fc)) { delete tt.failed; shut(tt, `${why} (the second time there)`); end = `its tunnel ${toward} shut ${out()} out: ${why}`; return 'end'; }

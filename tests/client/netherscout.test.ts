@@ -1009,3 +1009,35 @@ test.serial('Dec 4 09:01Z live: its hut blown open (the wall beside its door gon
   t.is(scoutTunnelsFor(w).length, 1);
   t.is(f.state.dim, OVERWORLD);
 });
+
+test('Dec 4 12:59Z live: its own tunnel\'s cells are walked whatever the read round them (unread counts as lava to lavaBy; the read may stop short of a long tunnel), refused only for lava or fire touching them', (t) => {
+  const north = frameOf(OWN_BOX, 'north');
+  const tunnel = [at(-78, 70, 255), at(-78, 71, 255)];
+  const base = netherGround();
+  const m = new Map<string, string>(tunnel.map(p => [k(p), 'air'] as [string, string]));
+  // (the read's box ends one past the tunnel's west wall: the cells 2 west of it are not read)
+  const g = gridOf(p => m.get(k(p)) ?? base(p), { x1: -79, y1: 60, z1: 240, x2: -60, y2: 90, z2: 290 });
+  const own = new Set([k(tunnel[0])]);
+  t.false(scoutGround(g, north, [], SCOUT_REACH)(tunnel[0]), 'as ground: unread by it, refused');
+  t.true(scoutGround(g, north, [], SCOUT_REACH, own)(tunnel[0]), 'its own tunnel: walked');
+  const hot = gridOf(p => (k(p) === k(at(-77, 70, 255)) ? 'lava' : m.get(k(p)) ?? base(p)), { x1: -79, y1: 60, z1: 240, x2: -60, y2: 90, z2: 290 });
+  t.false(scoutGround(hot, north, [], SCOUT_REACH, own)(tunnel[0]), 'lava touching it: refused');
+});
+
+test.serial('Dec 4 11:56Z / 13:01Z live: a step into a cell just dug that the careful walk will not take is steered into, and the tunnel goes on (no "could not step")', async (t) => {
+  const { w, later, f } = await afterSetup(ALCOVE);
+  onlyDue(w, 'north', later);
+  const call = f.ctx.call;
+  let refused = 0, steered = 0;
+  (f.ctx as { call: GoalContext['call'] }).call = (async (m: string, p?: Record<string, unknown>) => {
+    // (the fifth step north along its tunnel: the careful walk does not arrive)
+    if (m === 'goto' && f.state.dim === NETHER && refused === 0 && Number(p?.x) === -78 && Number(p?.z) === 260 && Number(p?.y) === 70) { refused++; return { arrived: false }; }
+    if (m === 'steer' && f.state.dim === NETHER) { steered++; f.state.pos = { x: Number(p!.x), y: Number(p!.y), z: Number(p!.z) }; return { arrived: true }; }
+    return call(m, p);
+  }) as GoalContext['call'];
+  const r = await scoutRun(f.ctx, HOUR, () => later);
+  t.is(refused, 1);
+  t.is(steered, 1);
+  t.notRegex(r.text, /could not step/);
+  t.regex(r.text, /64 blocks of tunnel dug/);
+});
