@@ -223,15 +223,18 @@ export const WAYPOINTS = 16;
  * or it broke out into open ground, the leg's way on the ground's from there; a later trip does not go back to it);
  * `gaveUp`: the cells it will not step into again (lava bared there and plugged: that face given up, the tunnel turned);
  * `failed`: the face it stood at when a dig or a step there did not go (no verdict on the rock), and a second time there
- * shuts it; `at`: the trip that last dug it.
+ * shuts it; `missed`: the trips in a row whose walk closed short of its face (SCOUT_FACE_MISSES of them let it go);
+ * `at`: the trip that last dug it.
  */
-export interface ScoutTunnel { bearing: Bearing; start: Pos; way: string; at: number; shut?: string; gaveUp?: Pos[]; failed?: Pos }
+export interface ScoutTunnel { bearing: Bearing; start: Pos; way: string; at: number; shut?: string; gaveUp?: Pos[]; failed?: Pos; missed?: number }
 /** The scouting's tunnels from its own portal (`portal`: moved, they are let go), and the cobblestone it put in their walls against lava (its own). */
 export interface ScoutTunnelMemory { portal: Pos; list: ScoutTunnel[]; plugs?: Pos[] }
 /** Scouting tunnels kept a bearing (one that broke out or was left behind let go for a new one; past that it digs no more), the steps of one, the faces given up of one. */
 export const SCOUT_TUNNELS_EACH = 3;
 export const SCOUT_TUNNEL_STEPS = 400;
 export const SCOUT_GAVE_UP = 32;
+/** Trips in a row a walk closed short of a tunnel's open face before that face is let go (the bearing may begin another). */
+export const SCOUT_FACE_MISSES = 2;
 /** The step tokens of a scouting tunnel's way. */
 export const SCOUT_STEP = /\^?[nesw]|[NESW]/g;
 
@@ -477,7 +480,8 @@ function clean(raw: unknown): NetherMemory {
       const gaveUp = (Array.isArray(x.gaveUp) ? x.gaveUp : []).map(posOf).filter((p): p is Pos => !!p).slice(-SCOUT_GAVE_UP);
       list.push({
         bearing: x.bearing, start: s, way, at: x.at, ...(typeof x.shut === 'string' ? { shut: x.shut.slice(0, TRIP_TEXT) } : {}),
-        ...(gaveUp.length ? { gaveUp } : {}), ...(posOf(x.failed) ? { failed: posOf(x.failed)! } : {})
+        ...(gaveUp.length ? { gaveUp } : {}), ...(posOf(x.failed) ? { failed: posOf(x.failed)! } : {}),
+        ...(fin(x.missed) && x.missed > 0 ? { missed: Math.min(Math.floor(x.missed), SCOUT_FACE_MISSES) } : {})
       });
     }
     const plugs = (Array.isArray(st.plugs) ? st.plugs : []).map(posOf).filter((p): p is Pos => !!p).slice(-PLUGS_KEPT);

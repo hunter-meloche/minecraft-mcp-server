@@ -64,7 +64,7 @@ import { clock } from './idlelog.js';
 import { homePortal } from './portal.js';
 import type { InventoryItem } from '../tools.js';
 import {
-  BEARINGS, NETHER, PLUGS_KEPT, SCOUT_GAVE_UP, SCOUT_STEP, SCOUT_TUNNELS_EACH, SCOUT_TUNNEL_STEPS, WAYPOINTS, barterHold, gameDay, netherOf, noteSites, peekNether,
+  BEARINGS, NETHER, PLUGS_KEPT, SCOUT_FACE_MISSES, SCOUT_GAVE_UP, SCOUT_STEP, SCOUT_TUNNELS_EACH, SCOUT_TUNNEL_STEPS, WAYPOINTS, barterHold, gameDay, netherOf, noteSites, peekNether,
   portalCells, type Bearing, type Heading, type NetherSite, type PortalShape, type ScoutLeg, type ScoutTunnel, type ScoutTunnelMemory, type SetupSpot
 } from './nether.js';
 import { BACK_MS, KNOCK_GAP, LAVA_GAP, backThroughOwn, barterDanger, ghastAbout, ghastWatched, lavaBy, overDrop, toOwnPortal, type Seen } from './netherbarter.js';
@@ -904,20 +904,29 @@ export async function scoutRun(ctx: GoalContext, budgetMs: number, now: () => nu
     const faces = reached.filter(o => !o.x.shut).sort((a, b) => plain.get(cellKey(a.face))!.n - plain.get(cellKey(b.face))!.n);
     let t: ScoutTunnel | undefined = faces[0]?.x;
     let at: Pos;
+    for (const o of reached) delete o.x.missed;
     if (t) at = faces[0].face;
     else {
+      // (a face of its own still open that the walk did not come to: no second tunnel beside it (live Dec 4 12:59Z one
+      // was begun from the same mouth); the next trip tries the face again. But SCOUT_FACE_MISSES trips in a row short of
+      // it let it go, and a tunnel may set out from where the walk closed: live Dec 4 21:20Z and 22:31Z the west's walk
+      // closed 31 out, 3 short of its face (nether (-112, 90, 248), in a soul sand valley), and every trip an hour apart
+      // went there, said "not reached: no second tunnel begun" and came back, the bearing shut for good)
+      const notReached = mineAll.find(x => !x.shut);
+      if (notReached) {
+        notReached.missed = (notReached.missed ?? 0) + 1;
+        if (notReached.missed < SCOUT_FACE_MISSES) {
+          end = closed;
+          tunnelNote = `its tunnel's face ${toward} at nether ${fmt(faceOf(notReached))} not reached: no second tunnel begun`;
+          return 'end';
+        }
+        delete notReached.missed;
+        shut(notReached, `its face left behind: not reached on ${SCOUT_FACE_MISSES} trips in a row (${closed})`);
+      }
       // (SCOUT_TUNNELS_EACH a bearing, open or shut by what lay ahead: past that the bearing digs no more, so a way shut
       // by lava or someone's build's 16 costs a few tunnels, not one a day; those that broke out or were left behind are
       // let go first)
       const kept = mineAll.filter(x => !letGo(x));
-      // (a face of its own still open that the walk did not come to: no second tunnel beside it (live Dec 4 12:59Z one
-      // was begun from the same mouth); the next trip tries the face again)
-      const notReached = mineAll.find(x => !x.shut);
-      if (notReached) {
-        end = closed;
-        tunnelNote = `its tunnel's face ${toward} at nether ${fmt(faceOf(notReached))} not reached: no second tunnel begun`;
-        return 'end';
-      }
       if (kept.length >= SCOUT_TUNNELS_EACH) {
         end = closed;
         const last = [...kept].sort((a, b) => b.at - a.at)[0];

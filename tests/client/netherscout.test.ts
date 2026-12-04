@@ -686,6 +686,36 @@ test.serial('Dec 3: the tunnel is kept and gone on with: its bearing is the next
   t.deepEqual(netherWalks(g).at(-1)?.to, at(-77, 70, 267));
 });
 
+test.serial('Dec 4 21:20Z / 22:31Z live: a face the walk closes short of on two trips in a row is let go, and a tunnel sets out from where the walk closed (not "not reached: no second tunnel begun" every hour for good)', async (t) => {
+  const { w, first, later, f } = await afterSetup();
+  onlyDue(w, 'west', later);
+  await scoutRun(f.ctx, HOUR, () => later);
+  t.deepEqual(faceOf(scoutTunnelsFor(w)[0]), at(-140, 70, 261));
+  // (its tunnel shut 10 short of its face: the walk closes at x -129)
+  const shutIn = (g: Game) => { for (const y of [70, 71]) g.set(NETHER, at(-130, y, 261), 'netherrack', 'test'); };
+  const second = later + 2 * HOUR;
+  const g = nextTrip(w, f, first, second);
+  shutIn(g);
+  const r = await scoutRun(g.ctx, HOUR, () => second);
+  t.regex(r.text, /its tunnel's face to the west at nether \(-140, 70, 261\) not reached: no second tunnel begun/);
+  t.like(scoutTunnelsFor(w)[0], { missed: 1 });
+  t.is(scoutTunnelsFor(w)[0].shut, undefined);
+  t.deepEqual(dugCells(g), []);
+  // (kept in brain.json)
+  t.like(netherOf(JSON.parse(JSON.stringify({ ...w, nether: { ...peekNether(w) } })) as WorldMemory).scoutTunnels!.list[0], { missed: 1 });
+  const third = second + 2 * HOUR;
+  t.like(scoutBearing(w, third), { bearing: 'west' });
+  const h = nextTrip(w, g, first, third, {}, [f]);
+  shutIn(h);
+  const r3 = await scoutRun(h.ctx, HOUR, () => third);
+  t.notRegex(r3.text, /not reached/);
+  const old = scoutTunnelsFor(w).find(x => x.start.x === MOUTH.x && x.start.z === MOUTH.z && x.way.length >= SCOUT_DIG_TRIP)!;
+  t.regex(old.shut ?? '', /^its face left behind: not reached on 2 trips in a row/);
+  t.is(old.missed, undefined);
+  t.true(h.said.some(x => /^scout: the way on closed \d+ out.*; a tunnel on to the west from nether /.test(x)), h.said.filter(x => /scout:/.test(x)).join('\n'));
+  t.true(dugCells(h).length > 0);
+});
+
 /** A pocket in the cliff just past its tunnel's first step west from its mouth (x -78..-81), its floor and roof the netherrack's. */
 const POCKET: Blocks = [];
 for (let x = -81; x <= -78; x++) for (let z = 260; z <= 262; z++) for (let y = 70; y <= 71; y++) POCKET.push([at(x, y, z), 'air']);
