@@ -522,5 +522,5 @@ export function game(world: WorldMemory, opts: {
       return { ok: false, text: `unexpected ${tool}` };
     }
   } as unknown as GoalContext;
-  return { ctx, did, said, changed, walks, lit, own, state, get, inv, mobs, drops, dugWith, chests };
+  return { ctx, did, said, changed, walks, lit, own, state, get, set, inv, mobs, drops, dugWith, chests };
 }

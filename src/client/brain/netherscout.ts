@@ -73,7 +73,7 @@ import { PLUG, digFault, lavaAhead, tunnelOpen, tunnelsFor, type TunnelView } fr
 import { LAKE_MIN, LOOK_RADIUS } from './netherlook.js';
 import { DEBRIS, DEBRIS_DEPTH, DEBRIS_KEPT, DEBRIS_RADIUS, exposedDebrisIn } from './netherdebris.js';
 import {
-  FROM_BUILDS, GONE, SETUP_HEALTH, SETUP_WAITS, blockAt, boxGap, boxOf, cellOf, fetchSetupKit, footing, grow, hutCell, hutOf, inNether, pathOf, placedIn, readGround, setOpen,
+  FROM_BUILDS, GONE, SETUP_HEALTH, SETUP_WAITS, blockAt, boxGap, boxOf, cellOf, feetCell, fetchSetupKit, footing, grow, hutCell, hutOf, inNether, pathOf, placedIn, readGround, setOpen,
   setupShort, stepsFrom, walkAlong, walkFrom, zoneBox, type Box, type Grid, type Hut, type NetherZone
 } from './nethersetup.js';
 
@@ -871,6 +871,10 @@ export async function scoutRun(ctx: GoalContext, budgetMs: number, now: () => nu
   let dugIn: ScoutTunnel | undefined;
   /** a tunnel of this leg broke out into open ground (its way on the ground's from there) */
   let brokeOut = false;
+  // (how far out the leg had come when the tunnel that broke out last was begun: a new tunnel only once the walk from
+  // its ground has gone 2 further. Live Dec 4 17:50Z five tunnels in a trip each broke out 1 out by its portal onto
+  // ground the next walk closed on again by the same lava, 19 blocks dug round its portal for nothing)
+  let brokeFrom: number | undefined;
   /** what the tunnelling said of itself where it dug nothing: kept out of the leg's end (the walk's closing is that) */
   let tunnelNote: string | undefined;
   const plugOf = (items: InventoryItem[]) => items.find(i => i.slot >= 0 && i.slot < 36 && (PLUG as readonly string[]).includes(i.name))?.name;
@@ -918,6 +922,11 @@ export async function scoutRun(ctx: GoalContext, budgetMs: number, now: () => nu
         end = closed;
         const last = [...kept].sort((a, b) => b.at - a.at)[0];
         tunnelNote = kept.every(x => x.shut) ? `its ${SCOUT_TUNNELS_EACH} tunnels ${toward} shut (the last: ${last.shut})` : `none of its tunnels' faces ${toward} reached`;
+        return 'end';
+      }
+      if (brokeFrom !== undefined && furthestOut < brokeFrom + 2) {
+        end = closed;
+        tunnelNote = `its tunnel ${toward} broke out onto ground that led no further (${Math.max(0, Math.round(furthestOut))} out): no more tunnels this trip`;
         return 'end';
       }
       // (no tunnel begun on open ground with a ghast watched: its time at the face is a fireball's mark)
@@ -1071,7 +1080,7 @@ export async function scoutRun(ctx: GoalContext, budgetMs: number, now: () => nu
         await ctx.call('steer', { x: step.to.x + 0.5, y: step.to.y, z: step.to.z + 0.5, within: 0.3, sneak: s.dy >= 0 && s.dy !== 1, timeoutMs: 4000 }, 8000).catch(() => undefined);
         if (ctx.signal.aborted) throw new Error('aborted');
         const st = await ctx.status().catch(() => undefined);
-        const now3 = st?.position ? floorOf(st.position) : undefined;
+        const now3 = st?.position ? feetCell(st.position) : undefined;
         if (!(await inNether(ctx))) { gone = true; return 'end'; }
         if (now3 && same(now3, step.to)) w = 'ok';
       }
@@ -1100,6 +1109,7 @@ export async function scoutRun(ctx: GoalContext, budgetMs: number, now: () => nu
         // (that tunnel goes no further: the leg's way on is the ground; where that closes, a new tunnel sets out)
         tt.shut = `broke out into open ground at nether ${fmt(fc)}`;
         brokeOut = true;
+        brokeFrom = Math.max(brokeFrom ?? -Infinity, furthestOut);
         ctx.progress(`scout: its tunnel ${toward} broke out into open ground at nether ${fmt(fc)}, ${out()} out`);
         return 'out';
       }

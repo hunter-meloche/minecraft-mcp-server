@@ -13,7 +13,7 @@ import { HUT_GAP } from '../../src/client/brain/netherquartz.js';
 import { DEBRIS } from '../../src/client/brain/netherdebris.js';
 import { clock as clockOf } from '../../src/client/brain/idlelog.js';
 import { BARTER_WAITS, KNOCK_GAP, LAVA_GAP, overDrop } from '../../src/client/brain/netherbarter.js';
-import { FROM_BUILDS, SETUP_WAITS, boxGap, boxOf, footing, hutOf, walkFrom, zoneBox, type Box, type Grid, type NetherZone } from '../../src/client/brain/nethersetup.js';
+import { FROM_BUILDS, SETUP_WAITS, boxGap, boxOf, feetCell, footing, hutOf, walkFrom, zoneBox, type Box, type Grid, type NetherZone } from '../../src/client/brain/nethersetup.js';
 import {
   BEARINGS, NETHER, OVERWORLD, SITES, WAYPOINTS, netherLine, netherOf, noteSites, peekNether, portalCells, type Bearing, type PortalShape, type ScoutLeg, type SetupSpot
 } from '../../src/client/brain/nether.js';
@@ -686,6 +686,28 @@ test.serial('Dec 3: the tunnel is kept and gone on with: its bearing is the next
   t.deepEqual(netherWalks(g).at(-1)?.to, at(-77, 70, 267));
 });
 
+/** A pocket in the cliff just past its tunnel's first step west from its mouth (x -78..-81), its floor and roof the netherrack's. */
+const POCKET: Blocks = [];
+for (let x = -81; x <= -78; x++) for (let z = 260; z <= 262; z++) for (let y = 70; y <= 71; y++) POCKET.push([at(x, y, z), 'air']);
+
+test.serial('Dec 4 17:50Z live: a tunnel that broke out onto ground that led no further (the next walk closed where it began, by lava): no more tunnels that trip, not one after another round its portal', async (t) => {
+  const { w, later, f } = await afterSetup(POCKET);
+  onlyDue(w, 'west', later);
+  // (lava shows under the pocket's far end once the tunnel broke out: the walk on over it closes at once)
+  let lava = false;
+  (f.ctx as { progress: (x: string) => void }).progress = (x: string) => {
+    f.said.push(x);
+    if (!lava && /broke out into open ground/.test(x)) { lava = true; f.set(NETHER, at(-81, 69, 261), 'lava', 'test'); }
+  };
+  const r = await scoutRun(f.ctx, HOUR, () => later);
+  t.true(lava, 'broke out');
+  const list = scoutTunnelsFor(w);
+  t.is(list.length, 1, 'one tunnel only');
+  t.regex(list[0].shut ?? '', /^broke out into open ground/);
+  t.regex(r.text, /its tunnel to the west broke out onto ground that led no further \(\d+ out\): no more tunnels this trip/);
+  t.is(f.said.filter(x => /a tunnel on to the west/.test(x)).length, 1);
+});
+
 /** A cave in the cliff west of its hut: open from x -100 to -120 (z 255..268, y 70..74), its floor and roof the netherrack's. */
 const CAVE: Blocks = [];
 for (let x = -120; x <= -100; x++) for (let z = 255; z <= 268; z++) for (let y = 70; y <= 74; y++) CAVE.push([at(x, y, z), 'air']);
@@ -1040,4 +1062,30 @@ test.serial('Dec 4 11:56Z / 13:01Z live: a step into a cell just dug that the ca
   t.is(steered, 1);
   t.notRegex(r.text, /could not step/);
   t.regex(r.text, /64 blocks of tunnel dug/);
+});
+
+test.serial('Dec 4 17:39Z live: a step onto soul sand (14/16 tall: the feet sink below the cell\'s floor) is a step taken: the goto\'s floored height a block low is no "could not step"', async (t) => {
+  const { w, later, f } = await afterSetup(ALCOVE);
+  onlyDue(w, 'north', later);
+  const call = f.ctx.call;
+  let sank = 0, steered = 0;
+  (f.ctx as { call: GoalContext['call'] }).call = (async (m: string, p?: Record<string, unknown>) => {
+    // (the fifth step north along its tunnel: it stands on soul sand, 2/16 into the cell under, and the bridge says not arrived)
+    if (m === 'goto' && f.state.dim === NETHER && sank === 0 && Number(p?.x) === -78 && Number(p?.z) === 260 && Number(p?.y) === 70) {
+      sank++;
+      await call(m, p);
+      f.state.pos = { x: -77.5, y: 69.875, z: 260.5 };
+      return { arrived: false, at: { x: -78, y: 69, z: 260 } };
+    }
+    if (m === 'steer' && f.state.dim === NETHER) { steered++; return { arrived: false }; }
+    return call(m, p);
+  }) as GoalContext['call'];
+  const r = await scoutRun(f.ctx, HOUR, () => later);
+  t.is(sank, 1);
+  t.is(steered, 0, 'arrived: no steer');
+  t.notRegex(r.text, /could not step/);
+  t.regex(r.text, /64 blocks of tunnel dug/);
+  t.deepEqual(feetCell({ x: -77.5, y: 69.875, z: 260.5 }), { x: -78, y: 70, z: 260 });
+  t.deepEqual(feetCell({ x: -77.5, y: 70, z: 260.5 }), { x: -78, y: 70, z: 260 }, 'on a full block');
+  t.deepEqual(feetCell({ x: -77.5, y: 69.5, z: 260.5 }), { x: -78, y: 69, z: 260 }, 'on a slab: the slab\'s cell');
 });

@@ -971,6 +971,14 @@ export const GONE: WorkResult = { gain: 0, text: 'not in the nether any more (a 
  * after a walk only: a hoglin come 6 off at the second leg of a walk out to a piglin 40 away was first seen 8 legs on,
  * the bot some 30 cells further from its hut beside it.
  */
+/**
+ * The cell the bot's feet are in, from its position: its height read 0.1251 up (Baritone's playerFeet), so standing on
+ * soul sand, mud or a path block (14/16 or 15/16 tall: the feet sink below the cell's floor) is the cell over it, not
+ * the block it stands on. Live Dec 4 17:39Z: a scouting tunnel's first step onto a soul sand valley's floor read "could
+ * not step" (the goto's and the read back's floored height a block low).
+ */
+export const feetCell = (p: { x: number; y: number; z: number }): Pos => ({ x: Math.floor(p.x), y: Math.floor(p.y + 0.1251), z: Math.floor(p.z) });
+
 export async function walkAlong(ctx: GoalContext, path: Pos[], every = 4, between?: () => Promise<boolean>): Promise<'ok' | 'stuck' | 'gone' | 'back'> {
   for (let i = Math.min(every, path.length - 1), first = true; i > 0; i = i === path.length - 1 ? 0 : Math.min(i + every, path.length - 1), first = false) {
     if (!(await inNether(ctx))) return 'gone';
@@ -978,7 +986,14 @@ export async function walkAlong(ctx: GoalContext, path: Pos[], every = 4, betwee
     const p = path[i];
     const r = await ctx.call<{ arrived?: boolean }>('goto', { ...p, range: 0, careful: true, timeoutMs: 30_000 }, 45_000).catch(() => ({ arrived: false }));
     if (ctx.signal.aborted) throw new Error('aborted');
-    if (r?.arrived === false) return (await inNether(ctx)) ? 'stuck' : 'gone';
+    if (r?.arrived === false) {
+      // (the bridge's arrival is the floored height: on soul sand a block low. Its feet in the cell is arrived)
+      const st = await ctx.status().catch(() => undefined);
+      if (ctx.signal.aborted) throw new Error('aborted');
+      const fc = st?.position ? feetCell(st.position) : undefined;
+      if (fc && fc.x === p.x && fc.y === p.y && fc.z === p.z) continue;
+      return (await inNether(ctx)) ? 'stuck' : 'gone';
+    }
   }
   return 'ok';
 }
