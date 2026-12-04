@@ -470,6 +470,42 @@ export function hutFromGround(g: Grid, portal: PortalShape, spot?: SetupSpot, ow
 }
 
 /**
+ * Its portal's own cells as its tunnels must keep them where no hut stands round it as the setup builds them, pure (the
+ * hut blown open: live Dec 4, its own hut at nether (-78, 91, 260) gone but a few cobblestones on the frame's sides and
+ * top, so hutFromGround found none and every leg kept off the ground by its portal: "no tunnel on: no ground it reached
+ * off its hut's (its hut not as the setup builds them ...)"): the portal lit in its whole obsidian frame or nothing.
+ * Kept: the portal, its frame and corners, the two cells under its foot, and the two cells in front of it and behind it
+ * (where the game puts the bot as it comes through), two high. No wall to cut (an empty shell); its mouths every cell
+ * by its portal (HUT_GAP + 1 round it, two up and down) a walk may reach.
+ */
+export function bareWalls(g: Grid, portal: PortalShape): HutWalls | undefined {
+  if ((portal.width ?? 2) !== 2 || (portal.height ?? 3) !== 3 || (portal.axis !== 'x' && portal.axis !== 'z')) return undefined;
+  const ax = portal.axis;
+  const c = (i: number, d: number, u: number): Pos => (ax === 'x' ? { x: portal.x + i, y: portal.y + u, z: portal.z + d } : { x: portal.x + d, y: portal.y + u, z: portal.z + i });
+  const inside: Pos[] = [], frame: Pos[] = [], corners: Pos[] = [], under: Pos[] = [], arrive: Pos[] = [];
+  for (const u of [0, 1, 2]) for (const i of [0, 1]) inside.push(c(i, 0, u));
+  for (const i of [0, 1]) { frame.push(c(i, 0, -1)); frame.push(c(i, 0, 3)); }
+  for (const u of [0, 1, 2]) for (const i of [-1, 2]) frame.push(c(i, 0, u));
+  for (const i of [-1, 2]) for (const u of [-1, 3]) corners.push(c(i, 0, u));
+  for (const i of [-1, 0, 1, 2]) under.push(c(i, 0, -2));
+  for (const d of [-1, 1]) for (const u of [0, 1]) for (const i of [0, 1]) arrive.push(c(i, d, u));
+  if (!inside.every(p => cellOf(blockAt(g, p)) === 'portal') || !frame.every(p => blockAt(g, p) === 'obsidian')) return undefined;
+  const keep = new Map<string, string>();
+  const put = (cells: Pos[], part: string) => { for (const q of cells) if (!keep.has(cellKey(q))) keep.set(cellKey(q), part); };
+  put(inside, 'portal');
+  put([...frame, ...corners], 'frame');
+  put(under, 'floor');
+  put(arrive, 'arrival');
+  const mouths: Pos[] = [];
+  const r = HUT_GAP + 1;
+  for (let i = -r - 1; i <= r + 2; i++) for (let d = -r - 1; d <= r + 1; d++) for (let u = -2; u <= 2; u++) {
+    const q = c(i, d, u);
+    if (!keep.has(cellKey(q))) mouths.push(q);
+  }
+  return { keep, shell: new Set(), mouths };
+}
+
+/**
  * Why a step of a tunnel out of its hut may not be dug for its hut's sake, pure, or null: a cell of what is never dug
  * (its portal, frame, room, floor, door or sill), or of its shell but by the tunnel's first step (`opening`), level: one
  * 1x2 opening, the way back into its hut through it.
@@ -716,7 +752,7 @@ export async function scoutRun(ctx: GoalContext, budgetMs: number, now: () => nu
    * lets its spot go once the portal stands): none where the ground does not show it, and its tunnels keep off its hut's ground
    */
   const hut = hutFromGround(g, arrived, peekNether(world).setupSpot, scoutTunnelOpen(scoutTunnelsFor(world)));
-  const walls = hut && hutWalls(hut);
+  const walls = hut ? hutWalls(hut) : bareWalls(g, arrived);
   const hutMouths = new Set((walls?.mouths ?? []).map(cellKey));
   // (no word of the builds down there: no rule of 16 from them to walk by. Back through its portal, from where it
   // stands by it)

@@ -1,9 +1,11 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'ava';
 import type { GoalContext } from '../../src/client/brain/goals.js';
 import type { Pos, WorldMemory } from '../../src/client/brain/memory.js';
 import {
   CORRIDOR, LEG_LEAST, SCOUT_AGAIN_MS, SCOUT_BEHIND, SCOUT_DIG_TRIP, SCOUT_FACE_AGAIN_MS, SCOUT_REACH, WAY_EVERY, aheadBox, bearingOf, faceOf, frameOf, furthest, hutFault,
-  hutFromGround, hutWalls, lakesBy, offLine, openFace, outAlong, scoutBearing, closedWhy, scoutGround, scoutMouth, scoutOpen, scoutReady, scoutRun, scoutStepFault, scoutStepOf,
+  bareWalls, hutFromGround, hutWalls, lakesBy, offLine, openFace, outAlong, scoutBearing, closedWhy, scoutGround, scoutMouth, scoutOpen, scoutReady, scoutRun, scoutStepFault, scoutStepOf,
   scoutSteps, scoutTunnelCells, scoutTunnelOpen, scoutTunnelsFor, stepToken, tunnelChoices, waypoints, type ScoutStep
 } from '../../src/client/brain/netherscout.js';
 import { fortressReady, fortressWay } from '../../src/client/brain/netherfortress.js';
@@ -11,7 +13,7 @@ import { HUT_GAP } from '../../src/client/brain/netherquartz.js';
 import { DEBRIS } from '../../src/client/brain/netherdebris.js';
 import { clock as clockOf } from '../../src/client/brain/idlelog.js';
 import { BARTER_WAITS, KNOCK_GAP, LAVA_GAP, overDrop } from '../../src/client/brain/netherbarter.js';
-import { FROM_BUILDS, SETUP_WAITS, boxGap, boxOf, footing, hutOf, walkFrom, zoneBox, type Box, type NetherZone } from '../../src/client/brain/nethersetup.js';
+import { FROM_BUILDS, SETUP_WAITS, boxGap, boxOf, footing, hutOf, walkFrom, zoneBox, type Box, type Grid, type NetherZone } from '../../src/client/brain/nethersetup.js';
 import {
   BEARINGS, NETHER, OVERWORLD, SITES, WAYPOINTS, netherLine, netherOf, noteSites, peekNether, portalCells, type Bearing, type PortalShape, type ScoutLeg, type SetupSpot
 } from '../../src/client/brain/nether.js';
@@ -967,4 +969,31 @@ test('the bearing: one whose tunnel\'s face is open goes before the rest walked 
   const none = liveWorld();
   none.nether = JSON.parse(JSON.stringify({ stage: 2, scoutTunnels: { list: [] } }));
   t.is(netherOf(none).scoutTunnels, undefined);
+});
+
+test('Dec 4 live (06:09Z): its hut blown open (a few cobblestones on the frame), so no hut fits: the bare portal\'s cells are kept and a tunnel sets out west into the cliff from the ground by its portal', (t) => {
+  const d = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'tests', 'fixtures', 'nether-hut-2026-12-04.json'), 'utf8')) as Grid;
+  const LIVE: PortalShape = { x: -78, y: 91, z: 260, axis: 'x', width: 2, height: 3 };
+  const box = boxOf(portalCells(LIVE));
+  t.is(hutFromGround(d, LIVE), undefined, 'no hut as the setup builds them');
+  const walls = bareWalls(d, LIVE);
+  if (!walls) return t.fail('the bare portal not read');
+  t.is(walls.keep.get('-78,91,260'), 'portal');
+  t.is(walls.keep.get('-79,92,260'), 'frame');
+  t.is(walls.keep.get('-78,89,260'), 'floor');
+  t.is(walls.keep.get('-78,91,259'), 'arrival');
+  t.is(walls.shell.size, 0);
+  const v = { portal: box, zones: [] as Box[], placed: [] as Pos[], own: new Set<string>() };
+  const west = frameOf(box, 'west');
+  const reach = new Map([[k(at(-79, 91, 258)), { from: null, n: 0 }], [k(at(-78, 91, 258)), { from: null, n: 1 }]]);
+  // as it was: nothing off its hut's ground, and its hut not known
+  t.deepEqual(scoutMouth(d, west, reach, v), { why: "no ground it reached off its hut's" });
+  // with the bare portal's rules: a level step west into the cliff
+  const m = scoutMouth(d, west, reach, v, [], walls);
+  t.like(m, { at: at(-79, 91, 258), s: { h: 'w', dy: 0 }, hut: true });
+  // never its portal, frame, the ground under it or where it comes through
+  t.regex(scoutStepFault(d, west, at(-78, 91, 258), { h: 's', dy: 0 }, v, { walls, opening: true }) ?? '', /^its hut's (arrival|portal|frame)/);
+  // a bare portal not lit in its whole obsidian frame: none
+  const unlit = { ...d, blocks: d.blocks.map(b => (b?.startsWith('nether_portal') ? 'air' : b)) };
+  t.is(bareWalls(unlit, LIVE), undefined);
 });
