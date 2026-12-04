@@ -209,12 +209,14 @@ export function stepFault(g: Grid, f: Pos, h: Heading, down: boolean, v: TunnelV
  * netherscout.ts): the cells `dig` dug from where it stands (`f`) to stand in `to`. `caves`: the scouting's, which digs
  * to break out into open ground: a cell ahead already open is nothing to dig, and an open cell beside the way is the
  * ground it goes on over; instead the cell it lands on may stand at no drop's edge (the walks' rule), and nothing beside
- * the way may be a portal. Its own tunnel ahead (a loop) is refused either way.
+ * the way may be a portal. Its own tunnel ahead (a loop) is refused either way. `hut`: the scouting's tunnel out of its
+ * hut (netherscout.ts hutFault judged its cells first): no rule of HUT_GAP round its portal, and the hut's shell cells
+ * (`shell`, keys) may be its own cobblestone as well as the rock.
  */
-export function digFault(g: Grid, f: Pos, step: { dig: Pos[]; to: Pos }, v: TunnelView, opts: { caves?: boolean } = {}): string | null {
+export function digFault(g: Grid, f: Pos, step: { dig: Pos[]; to: Pos }, v: TunnelView, opts: { caves?: boolean; hut?: { shell: Set<string> } } = {}): string | null {
   const { dig, to } = step;
   const all = [...dig, to];
-  if (all.some(c => boxGap(v.portal, cellBox(c)) <= HUT_GAP)) return 'its own hut\'s, or the ground its portal stands on';
+  if (!opts.hut && all.some(c => boxGap(v.portal, cellBox(c)) <= HUT_GAP)) return 'its own hut\'s, or the ground its portal stands on';
   if (all.some(c => v.zones.some(z => boxGap(z, cellBox(c)) < FROM_BUILDS))) return `within ${FROM_BUILDS} of someone's build or a natural structure`;
   const mouthGround = (c: Pos) => !!v.mouth && c.y >= v.mouth.y && Math.max(Math.abs(c.x - v.mouth.x), Math.abs(c.z - v.mouth.z)) <= MOUTH_OPEN;
   const mine = new Set(all.map(cellKey));
@@ -226,7 +228,7 @@ export function digFault(g: Grid, f: Pos, step: { dig: Pos[]; to: Pos }, v: Tunn
       if (v.holes?.has(cellKey(c))) continue;
       if (v.own.has(cellKey(c))) return `its own tunnel ahead at nether ${fmt(c)}`;
       if (!opts.caves && !mouthGround(c)) return `a cave ahead at nether ${fmt(c)}`;
-    } else if (!ROCK.test(b) && b !== DEBRIS) return `${b} ahead at nether ${fmt(c)} (it tunnels through netherrack, basalt and blackstone only)`;
+    } else if (!ROCK.test(b) && b !== DEBRIS && !(opts.hut?.shell.has(cellKey(c)) && (PLUG as readonly string[]).includes(b))) return `${b} ahead at nether ${fmt(c)} (it tunnels through netherrack, basalt and blackstone only)`;
   }
   const lava = lavaAhead(g, dig, to);
   if (lava) return lava;

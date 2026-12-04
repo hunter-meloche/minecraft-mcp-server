@@ -2,18 +2,18 @@ import test from 'ava';
 import type { GoalContext } from '../../src/client/brain/goals.js';
 import type { Pos, WorldMemory } from '../../src/client/brain/memory.js';
 import {
-  CORRIDOR, LEG_LEAST, SCOUT_AGAIN_MS, SCOUT_BEHIND, SCOUT_DIG_TRIP, SCOUT_FACE_AGAIN_MS, SCOUT_REACH, WAY_EVERY, aheadBox, bearingOf, faceOf, frameOf, furthest, lakesBy,
-  offLine, openFace, outAlong, scoutBearing, closedWhy, scoutGround, scoutOpen, scoutReady, scoutRun, scoutStepFault, scoutStepOf, scoutSteps, scoutTunnelCells,
-  scoutTunnelOpen, scoutTunnelsFor, stepToken, tunnelChoices, waypoints, type ScoutStep
+  CORRIDOR, LEG_LEAST, SCOUT_AGAIN_MS, SCOUT_BEHIND, SCOUT_DIG_TRIP, SCOUT_FACE_AGAIN_MS, SCOUT_REACH, WAY_EVERY, aheadBox, bearingOf, faceOf, frameOf, furthest, hutFault,
+  hutFromGround, hutWalls, lakesBy, offLine, openFace, outAlong, scoutBearing, closedWhy, scoutGround, scoutMouth, scoutOpen, scoutReady, scoutRun, scoutStepFault, scoutStepOf,
+  scoutSteps, scoutTunnelCells, scoutTunnelOpen, scoutTunnelsFor, stepToken, tunnelChoices, waypoints, type ScoutStep
 } from '../../src/client/brain/netherscout.js';
 import { fortressReady, fortressWay } from '../../src/client/brain/netherfortress.js';
 import { HUT_GAP } from '../../src/client/brain/netherquartz.js';
 import { DEBRIS } from '../../src/client/brain/netherdebris.js';
 import { clock as clockOf } from '../../src/client/brain/idlelog.js';
 import { BARTER_WAITS, KNOCK_GAP, LAVA_GAP, overDrop } from '../../src/client/brain/netherbarter.js';
-import { FROM_BUILDS, SETUP_WAITS, boxGap, boxOf, footing, walkFrom, zoneBox, type Box, type NetherZone } from '../../src/client/brain/nethersetup.js';
+import { FROM_BUILDS, SETUP_WAITS, boxGap, boxOf, footing, hutOf, walkFrom, zoneBox, type Box, type NetherZone } from '../../src/client/brain/nethersetup.js';
 import {
-  BEARINGS, NETHER, OVERWORLD, SITES, WAYPOINTS, netherLine, netherOf, noteSites, peekNether, portalCells, type Bearing, type PortalShape, type ScoutLeg
+  BEARINGS, NETHER, OVERWORLD, SITES, WAYPOINTS, netherLine, netherOf, noteSites, peekNether, portalCells, type Bearing, type PortalShape, type ScoutLeg, type SetupSpot
 } from '../../src/client/brain/nether.js';
 import { LADDER, NETHER_KIT_MS, NETHER_WORK } from '../../src/client/brain/worktasks.js';
 import { workGoals } from '../../src/client/brain/work.js';
@@ -230,13 +230,17 @@ test.serial('a hoglin come near once the leg is past 24 out: back at once, and t
   t.true(leg!.reach >= LEG_LEAST);
 });
 
-test.serial('a bearing whose ground goes no further (the south: the cliff west, the community\'s room\'s 16 across the way): the leg is kept, so the next trip takes the next bearing; no leg walked, the trip turned back, the bearing marked dry as an empty place is', async (t) => {
+test.serial('a bearing whose ground goes no further (the south: the cliff west, the community\'s room\'s 16 across the way, its tunnel out of its hut shut by the same 16): the leg is kept, so the next trip takes the next bearing; no leg walked, the trip turned back, the bearing marked dry as an empty place is', async (t) => {
   const { w, later, f } = await afterSetup();
   walkedLegs(w, ['north', 'north-east', 'east', 'south-east'], later);
   const text = await rung(later).run(f.ctx);
-  t.is(text, '[scout] no leg walked to the south; the way on closed 1 out (the steps on refused: 10 within 16 of a build (nether (-56, 72, 285))); no tunnel on: no step on into the rock from the ground it reached (33 open ground ahead); back at overworld (-562, 65, 2191); back home');
+  t.is(text, "[scout] no leg walked to the south; its tunnel to the south shut 6 out: within 16 of someone's build or a natural structure; back at overworld (-562, 65, 2191); back home");
   const n = peekNether(w);
-  t.like(n.legs?.[0], { bearing: 'south', reach: 1, end: 'the way on closed 1 out (the steps on refused: 10 within 16 of a build (nether (-56, 72, 285)))', way: [at(-77, 70, 267)] });
+  t.like(n.legs?.[0], { bearing: 'south', reach: 6, end: "its tunnel to the south shut 6 out: within 16 of someone's build or a natural structure" });
+  // (out of its hut through its south wall, the cliff's: Dec 4's way on where the walk reaches no ground off its hut's
+  // that will do, shut by the room's 16 as the walk was)
+  t.like(scoutTunnelsFor(w)[0], { bearing: 'south', start: at(-78, 70, 267), way: 'sssss', shut: "within 16 of someone's build or a natural structure" });
+  t.deepEqual(n.legs![0].way, [at(-77, 70, 267), at(-78, 70, 272)]);
   t.like(n, { stageTrips: 4, lastTrip: { end: 'turned back' } });
   t.is(n.tripsToday, undefined);
   t.like(w.work!.dry['nether:scout'], { n: 1, at: later });
@@ -728,6 +732,152 @@ test.serial('Dec 3: a natural fortress the bridge\'s scan shows from the tunnel 
   t.true(fw!.way.slice(2).every(p => p.z === 261 && p.y === 70), 'the way out is its tunnel');
   Object.assign(netherOf(w), { stage: 3 });
   t.notRegex(fortressReady(lookAt(f.inv, 1000, { now: later }), w)?.text ?? '', /no natural fortress/);
+});
+
+// ------------------------------------------------------------------------------------------------ out of its hut (Dec 4)
+
+/** The spot the setup built its hut at in the test Nether: its portal along z, the room east of it, the door at z 267. */
+const SPOT: SetupSpot = { x: OWN.x, y: OWN.y, z: OWN.z, axis: 'z', side: 1, door: 1 };
+const HUT = hutOf(SPOT);
+const HUT_CELLS = new Set([...HUT.inside, ...HUT.frame, ...HUT.corners, ...HUT.room, ...HUT.door, HUT.sill, ...HUT.shell, ...HUT.under, HUT.outside, at(HUT.outside.x, HUT.outside.y + 1, HUT.outside.z)].map(k));
+/**
+ * Its hut dug deep into the cliff (Dec 4's): the open ground in front of it netherrack 3 deep (x -76..-74, z 240..295),
+ * all but its door and the cell outside it, so a walk from its room reaches its room, its door and that cell alone.
+ */
+const ALCOVE: Blocks = [];
+for (let x = -76; x <= -74; x++) for (let z = 240; z <= 295; z++) for (let y = 70; y <= 89; y++) if (!HUT_CELLS.has(k(at(x, y, z)))) ALCOVE.push([at(x, y, z), 'netherrack']);
+/** Where Dec 4's tunnel out of its hut sets out: its room's north-west cell, the opening through its north wall (the cliff's netherrack) beside it. */
+const ROOM_NW = at(-78, 70, 266);
+const OPENING = [at(-78, 71, 265), at(-78, 70, 265)];
+
+test.serial('Dec 4 live: a walk that reaches only its hut (its room, door and the cell outside, all its hut\'s ground): a tunnel out of its hut through its side wall, level, into the cliff and on along the bearing; its portal, frame, floor, door and sill untouched, one 1x2 opening; back through the opening into its hut and through its portal', async (t) => {
+  const { w, first, later, f } = await afterSetup(ALCOVE);
+  onlyDue(w, 'north', later);
+  const r = await scoutRun(f.ctx, HOUR, () => later);
+  t.is(r.text, "scouted 65 to the north: nothing of note, 64 blocks of tunnel dug on from its hut's wall at nether (-78, 70, 265); the trip's 64 blocks of tunnel dug, 65 out; back at overworld (-562, 65, 2191)");
+  t.like(r, { gain: 1, worked: true, cameBack: true });
+  t.true(f.said.includes("scout: the way on closed 0 out; a tunnel on to the north from its hut's wall at nether (-78, 70, 265)"));
+  // its hut: nothing of what is never dug, its shell cut by the first step's two cells alone
+  const walls = hutWalls(HUT);
+  const dug = dugCells(f);
+  t.is(dug.length, 2 * SCOUT_DIG_TRIP);
+  t.deepEqual(dug.filter(c => walls.keep.has(k(c))), []);
+  t.deepEqual(dug.filter(c => walls.shell.has(k(c))), OPENING);
+  t.deepEqual(changedHere(f, first).filter(c => !/^dug/.test(c.how)), []);
+  for (const c of [...HUT.inside, ...HUT.frame, ...HUT.door, HUT.sill, ...HUT.under]) t.is(f.get(NETHER, c), first.get(NETHER, c), k(c));
+  // on along the bearing (north), level, through the cliff's netherrack, within its corridor
+  for (const c of dug) t.true(c.x === -78 && (c.y === 70 || c.y === 71) && c.z <= 265 && offLine(frameOf(OWN_BOX, 'north'), c) <= CORRIDOR, k(c));
+  const tn = scoutTunnelsFor(w);
+  t.is(tn.length, 1);
+  t.like(tn[0], { bearing: 'north', start: ROOM_NW, way: 'n'.repeat(SCOUT_DIG_TRIP), at: later });
+  t.is(tn[0].shut, undefined);
+  t.deepEqual(faceOf(tn[0]), at(-78, 70, 202));
+  // the opening is its tunnel's own (the next trip walks through it)
+  t.true(OPENING.every(c => scoutTunnelOpen(tn).has(k(c))));
+  t.like(peekNether(w).legs![0], { bearing: 'north', reach: 65 });
+  // back: from the face south along its tunnel, through the opening into its room, and through its portal
+  const walks = netherWalks(f).map(x => x.to);
+  const back = walks.slice(walks.findIndex(p => k(p) === k(at(-78, 70, 202))) + 1);
+  const into = back.findIndex(p => k(p) === k(ROOM_NW));
+  t.true(into > 0);
+  // (walked a leg of 4 cells at a time: the last of its tunnel's before its room is 4 off, the opening between)
+  for (let i = 1; i < into; i++) t.true(back[i].x === -78 && back[i].z > back[i - 1].z && back[i].z <= OPENING[1].z, `${k(back[i - 1])} -> ${k(back[i])}`);
+  t.deepEqual(back.slice(into - 1, into + 1), [at(-78, 70, 262), ROOM_NW]);
+  t.is(f.state.dim, OVERWORLD);
+  t.true(netherWalks(f).every(x => x.careful));
+
+  // the next trip on it: through the opening along its tunnel to the face and on, its hut's wall not cut again
+  const next = later + 2 * HOUR;
+  t.deepEqual(scoutBearing(w, next), { bearing: 'north', why: "its tunnel's face open at nether (-78, 70, 202), 65 out" });
+  const g = nextTrip(w, f, first, next);
+  const r2 = await scoutRun(g.ctx, HOUR, () => next);
+  t.is(r2.text, "scouted 129 to the north: nothing of note, 64 blocks of tunnel dug on from nether (-78, 70, 202); the trip's 64 blocks of tunnel dug, 129 out; back at overworld (-562, 65, 2191)");
+  t.true(dugCells(g).every(c => c.x === -78 && c.z < 202), 'dug only past the face');
+  t.deepEqual(dugCells(g).filter(c => walls.shell.has(k(c)) || walls.keep.has(k(c))), []);
+  const walks2 = netherWalks(g).map(x => x.to);
+  t.true(walks2.findIndex(p => k(p) === k(OPENING[1])) < walks2.findIndex(p => k(p) === k(at(-78, 70, 202))));
+  t.like(scoutTunnelsFor(w)[0], { start: ROOM_NW, way: 'n'.repeat(2 * SCOUT_DIG_TRIP) });
+  t.is(g.state.dim, OVERWORLD);
+});
+
+test('Dec 4: its hut read off the ground round its portal (the setup let its spot go): the side its room is open, the door\'s column; its own tunnel\'s opening beside its door no doubt; none where the ground leaves it in doubt', (t) => {
+  const { inside, frame, room, door, shell } = HUT;
+  const hutGround = (extra: Blocks = []) => {
+    const m = new Map<string, string>([...inside.map(p => [k(p), 'nether_portal'] as [string, string]), ...frame.map(p => [k(p), 'obsidian'] as [string, string]),
+      ...[...room, ...door].map(p => [k(p), 'air'] as [string, string]), ...shell.map(p => [k(p), 'cobblestone'] as [string, string]), ...extra.map(([p, b]) => [k(p), b] as [string, string])]);
+    const base = netherGround();
+    return gridOf(p => m.get(k(p)) ?? base(p), { x1: -90, y1: 60, z1: 250, x2: -65, y2: 85, z2: 285 });
+  };
+  t.deepEqual(hutFromGround(hutGround(), OWN)?.spot, { x: -79, y: 70, z: 266, axis: 'z', side: 1, door: 1 });
+  // the spot the setup kept, where it is this portal's
+  t.deepEqual(hutFromGround(hutGround(), OWN, { ...SPOT, door: 0 })?.spot, { ...SPOT, door: 0 });
+  // the wall beside its door open: which column the door is in, in doubt; its own tunnel's opening there, none
+  const beside = [at(-76, 70, 266), at(-76, 71, 266)];
+  const opened = hutGround(beside.map(p => [p, 'air']));
+  t.is(hutFromGround(opened, OWN), undefined);
+  t.deepEqual(hutFromGround(opened, OWN, undefined, new Set(beside.map(k)))?.spot, SPOT);
+  // no portal lit there, or not a 2x3 one
+  t.is(hutFromGround(hutGround(inside.map(p => [p, 'air'])), OWN), undefined);
+  t.is(hutFromGround(hutGround(), { ...OWN, width: 3 }), undefined);
+  // the walls: what is never dug, the shell, the mouths
+  const walls = hutWalls(HUT);
+  t.is(walls.keep.get(k(at(-79, 70, 266))), 'portal');
+  t.is(walls.keep.get(k(at(-79, 69, 266))), 'frame', 'the light');
+  t.is(walls.keep.get(k(at(-79, 70, 265))), 'frame');
+  t.is(walls.keep.get(k(at(-78, 69, 266))), 'floor');
+  t.is(walls.keep.get(k(at(-79, 68, 266))), 'floor', 'the ground under the frame');
+  t.is(walls.keep.get(k(at(-76, 70, 267))), 'door');
+  t.is(walls.keep.get(k(at(-76, 69, 267))), 'sill');
+  t.true(walls.shell.has(k(at(-78, 70, 265))) && walls.shell.has(k(at(-76, 70, 266))) && walls.shell.has(k(at(-80, 70, 266))));
+  t.false(walls.shell.has(k(at(-78, 69, 266))), 'the floor is kept, not cut');
+  t.deepEqual(walls.mouths, [at(-78, 70, 266), at(-78, 70, 267), at(-77, 70, 266), at(-77, 70, 267), at(-75, 70, 267)]);
+});
+
+test('Dec 4: a tunnel out of its hut: its first step one level 1x2 opening through its wall; its portal, frame, room, floor, door and sill never; a wall facing lava within 2 refused and the next tried; off its hut\'s ground first where that will do', (t) => {
+  const walls = hutWalls(HUT);
+  const north = frameOf(OWN_BOX, 'north');
+  const ground = (extra: Blocks = []) => {
+    const m = new Map<string, string>([...HUT.inside.map(p => [k(p), 'nether_portal'] as [string, string]), ...HUT.frame.map(p => [k(p), 'obsidian'] as [string, string]),
+      ...[...HUT.room, ...HUT.door].map(p => [k(p), 'air'] as [string, string]), [k(at(-76, 70, 266)), 'cobblestone'], [k(at(-76, 71, 266)), 'cobblestone'], [k(at(-76, 72, 266)), 'cobblestone'],
+      [k(at(-76, 72, 267)), 'cobblestone'], ...extra.map(([p, b]) => [k(p), b] as [string, string])]);
+    const base = netherGround();
+    return gridOf(p => m.get(k(p)) ?? base(p), { x1: -95, y1: 55, z1: 240, x2: -60, y2: 90, z2: 290 });
+  };
+  const v = { portal: OWN_BOX, zones: [] as Box[], placed: [] as Pos[], own: new Set<string>() };
+  const g = ground();
+  const step = (from: Pos, s: ScoutStep, opening = true) => scoutStepFault(g, north, from, s, v, { walls, opening });
+  // the opening: through its north wall (the cliff's netherrack), level; through the wall beside its door (its own cobblestone)
+  t.is(step(ROOM_NW, { h: 'n', dy: 0 }), null);
+  t.is(step(at(-77, 70, 266), { h: 'e', dy: 0 }), null, 'its own cobblestone beside its door');
+  // never its portal, its room, its door; the opening level only, and once
+  t.is(step(ROOM_NW, { h: 'w', dy: 0 }), "its hut's portal at nether (-79, 71, 266)");
+  t.is(step(ROOM_NW, { h: 'e', dy: 0 }), "its hut's room at nether (-77, 71, 266)");
+  t.is(step(at(-77, 70, 267), { h: 'e', dy: 0 }), "its hut's door at nether (-76, 71, 267)");
+  t.is(step(ROOM_NW, { h: 'n', dy: 1 }), "its hut's room at nether (-78, 72, 266)");
+  t.regex(step(ROOM_NW, { h: 'n', dy: -1 }) ?? '', /^its hut's wall at nether \(-78, 71, 265\) \(one opening/);
+  t.regex(step(ROOM_NW, { h: 'n', dy: 0 }, false) ?? '', /^its hut's wall at nether \(-78, 71, 265\)/, 'its wall cut once already');
+  // (pure: the frame, the floor, the sill by name)
+  const hf = (dig: Pos[], to: Pos) => hutFault(walls, { h: 'n', dy: 0 }, { dig, to }, true);
+  t.is(hf([at(-79, 71, 265), at(-79, 70, 265)], at(-79, 70, 265)), "its hut's frame at nether (-79, 71, 265)");
+  t.is(hf([at(-78, 69, 266)], at(-78, 69, 266)), "its hut's floor at nether (-78, 69, 266)");
+  t.is(hf([at(-76, 69, 267)], at(-76, 69, 267)), "its hut's sill at nether (-76, 69, 267)");
+  // without its hut's rules the old rule stands: its hut's ground
+  t.is(scoutStepFault(g, north, ROOM_NW, { h: 'n', dy: 0 }, v), "its own hut's, or the ground its portal stands on");
+  // the mouth: only its hut reached; the north wall first (on along the bearing), from its room's cell nearest the line
+  const only = new Map(walls.mouths.map((p, n) => [k(p), { from: null, n }]));
+  t.deepEqual(scoutMouth(g, north, only, v, [], walls), { at: ROOM_NW, s: { h: 'n', dy: 0 }, hut: true });
+  t.deepEqual(scoutMouth(g, north, only, v), { why: "no ground it reached off its hut's" }, 'its hut not known: as before');
+  // ground off its hut's that will do goes first (the west: the cliff's foot north of its hut)
+  t.deepEqual(scoutMouth(g, WEST, new Map([...only, [k(MOUTH), { from: null, n: 9 }]]), v, [], walls), { at: MOUTH, s: { h: 'w', dy: 0 } });
+  // lava 2 behind its north wall: that wall refused from both its cells; the next, the wall beside its door
+  const hot = ground([[at(-78, 70, 263), 'lava'], [at(-77, 70, 263), 'lava']]);
+  t.regex(scoutStepFault(hot, north, ROOM_NW, { h: 'n', dy: 0 }, v, { walls, opening: true }) ?? '', /^lava within 2 ahead/);
+  t.deepEqual(scoutMouth(hot, north, only, v, [], walls), { at: at(-77, 70, 266), s: { h: 'e', dy: 0 }, hut: true });
+  // lava by every wall a level step reaches: none, and why
+  const all = ground([[at(-78, 70, 263), 'lava'], [at(-77, 70, 263), 'lava'], [at(-75, 70, 265), 'lava'], [at(-78, 70, 270), 'lava'], [at(-75, 70, 269), 'lava']]);
+  t.regex((scoutMouth(all, north, only, v, [], walls) as { why: string }).why, /^no step on into the rock from the ground it reached or through its hut's walls \(\d+ /);
+  // a tunnel of the bearing shut by its hut: its hut's mouths by it are none
+  t.deepEqual(scoutMouth(g, north, only, v, [ROOM_NW], walls), { why: "no ground it reached off its hut's (its hut by a tunnel of the bearing shut there)" });
 });
 
 // ------------------------------------------------------------------------------------------------ the tunnels, pure
