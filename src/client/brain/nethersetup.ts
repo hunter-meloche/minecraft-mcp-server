@@ -837,11 +837,14 @@ export async function fetchSetupKit(ctx: GoalContext): Promise<string | undefine
   // again. The helmet, taken last, is looked for in the same round where it is not carried: one round for all
   const missed = lacking().filter(n => !looked.has(n));
   if (missed.some(n => n !== 'golden_helmet')) { await seek(missed); await takeObsidian(); await takeFlint(); }
-  for (const b of NETHER_BLOCKS) {
-    const n = total(items, NETHER_BLOCKS);
-    if (n >= NETHER_TRIP.blocks) break;
-    if (await takeFromChests(ctx, b, NETHER_TRIP.blocks - n)) await refresh();
-  }
+  const topUpBlocks = async () => {
+    for (const b of NETHER_BLOCKS) {
+      const n = total(items, NETHER_BLOCKS);
+      if (n >= NETHER_TRIP.blocks) break;
+      if (await takeFromChests(ctx, b, NETHER_TRIP.blocks - n)) await refresh();
+    }
+  };
+  await topUpBlocks();
   for (const p of PICKS) {
     const n = items.filter(i => i.name.endsWith('_pickaxe')).length;
     if (n >= NETHER_TRIP.pickaxes) break;
@@ -889,6 +892,9 @@ export async function fetchSetupKit(ctx: GoalContext): Promise<string | undefine
   await eatToFull();
   await refresh();
   await topUpFood();
+  // and the blocks made up again: the room's walk to the dump spot may bridge a gap with one of them (live, Dec 4
+  // 17:18Z: "stored 67, dropped 104", Baritone traversing on the way, then "not setting out: 63 blast-proof blocks < 64")
+  await topUpBlocks();
   await holdHarmless(ctx);
   // whole: the healing that follows the meals
   for (let waited = 0; ; waited += SETUP_WAITS.pollMs) {

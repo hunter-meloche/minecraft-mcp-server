@@ -880,6 +880,26 @@ test.serial('the setup fed again just before it goes: the room\'s walks cost the
   t.true(state.food >= 18, `food ${state.food}`);
 });
 
+test.serial('the setup\'s blocks made up again after the room: its walk to the dump spot bridged a gap with one (live, Dec 4 17:18Z: "not setting out: 63 blast-proof blocks < 64")', async (t) => {
+  const w = setupWorld();
+  const f = game(w, { items: AT_THE_SETUP });
+  const act = f.ctx.act;
+  (f.ctx as { act: GoalContext['act'] }).act = (async (tool: string, a: Record<string, unknown> = {}) => {
+    // the room's first walk (a store or a throw at the dump spot): Baritone puts one cobblestone down on the way
+    const cobble = f.inv.find(i => i.slot < 36 && i.name === 'cobblestone');
+    if ((tool === 'store-in-chest' || tool === 'drop-item') && cobble && !f.did.includes('scaffold')) { cobble.count -= 1; f.did.push('scaffold'); }
+    if (tool !== 'drop-item') return act(tool, a);
+    let left = Number(a.count);
+    for (const i of f.inv.filter(x => x.slot < 36 && x.name === a.item)) { const n = Math.min(left, i.count); i.count -= n; left -= n; }
+    for (let i = f.inv.length - 1; i >= 0; i--) if (f.inv[i].count <= 0) f.inv.splice(i, 1);
+    return { ok: true, text: `Dropped ${Number(a.count) - left} ${a.item}` };
+  }) as GoalContext['act'];
+  t.is(await fetchSetupKit(f.ctx), undefined);
+  t.true(f.did.includes('scaffold'), f.did.join(' | '));
+  const blocks = f.inv.filter(i => i.slot < 36 && ['cobblestone', 'cobbled_deepslate', 'stone_bricks'].includes(i.name)).reduce((a, i) => a + i.count, 0);
+  t.true(blocks >= 64, `${blocks} blocks`);
+});
+
 test('F3: the ground judged whole: lava in the ring round a hut that the read did not cover (the old re-plan read 2 round it, the ring goes 4 under) is never taken for clear; read as wide as the judgement, the lava itself', (t) => {
   const hut = hutOf({ x: 0, y: 70, z: 0, axis: 'x', side: 1, door: 0 });
   const have = { cobblestone: 64, obsidian: 10 };
