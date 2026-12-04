@@ -556,7 +556,7 @@ export function scoutMouth(g: Grid, fr: ScoutFrame, reach: Map<string, { from: s
   const mouths = reached.filter(p => !byShut(p)).map(p => ({ p, n: reach.get(cellKey(p))!.n })).sort(order);
   for (const c of mouths) {
     for (const s of tunnelChoices(fr, c.p, c.p.y).filter(x => x.dy === 0)) {
-      const why = scoutStepFault(g, fr, c.p, s, v, { walls: hut!, opening: true });
+      const why = scoutStepFault(g, fr, c.p, s, v, { walls: hut as HutWalls, opening: true });
       if (!why) return { at: c.p, s, hut: true };
       count(why);
     }
@@ -972,9 +972,12 @@ export async function scoutRun(ctx: GoalContext, budgetMs: number, now: () => nu
         mem.list.push(t);
         legReach = SCOUT_FAR;
         if (outOfHut) {
-          const room = !same(fc, hut!.outside);
+          // (no hut as the setup builds them round its portal, blown open: the bare portal's rules, no wall cut. Live
+          // Dec 4 09:01Z this read `hut!.outside` and threw on the first tunnel from by the bare portal)
+          const room = !!hut && !same(fc, hut.outside);
           if (first && room) dugWall = { ...step.to };
-          ctx.progress(`scout: ${closed}; a tunnel on ${toward} ${room ? `from its hut's wall at nether ${fmt(step.to)}` : `from outside its hut's door at nether ${fmt(fc)}`}`);
+          const from = !hut ? `from by its portal at nether ${fmt(fc)}` : room ? `from its hut's wall at nether ${fmt(step.to)}` : `from outside its hut's door at nether ${fmt(fc)}`;
+          ctx.progress(`scout: ${closed}; a tunnel on ${toward} ${from}`);
         }
       }
       const tt = t;

@@ -997,3 +997,15 @@ test('Dec 4 live (06:09Z): its hut blown open (a few cobblestones on the frame),
   const unlit = { ...d, blocks: d.blocks.map(b => (b?.startsWith('nether_portal') ? 'air' : b)) };
   t.is(bareWalls(unlit, LIVE), undefined);
 });
+
+test.serial('Dec 4 09:01Z live: its hut blown open (the wall beside its door gone), so no hut fits: the first tunnel sets out from by the bare portal without a throw ("Cannot read properties of undefined (reading \'outside\')"), its portal and frame untouched', async (t) => {
+  const blown: Blocks = [...ALCOVE, [at(-76, 70, 266), 'air'], [at(-76, 71, 266), 'air']];
+  const { w, first, later, f } = await afterSetup(blown);
+  onlyDue(w, 'north', later);
+  const r = await scoutRun(f.ctx, HOUR, () => later);
+  t.notRegex(r.text, /Cannot read properties/);
+  t.true(f.said.some(x => /^scout: .*; a tunnel on to the north from by its portal at nether /.test(x)), f.said.filter(x => /scout:/.test(x)).join('\n'));
+  for (const c of [...HUT.inside, ...HUT.frame, ...HUT.under]) t.is(f.get(NETHER, c), first.get(NETHER, c), k(c));
+  t.is(scoutTunnelsFor(w).length, 1);
+  t.is(f.state.dim, OVERWORLD);
+});
