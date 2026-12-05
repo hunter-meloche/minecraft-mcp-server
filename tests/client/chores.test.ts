@@ -836,6 +836,40 @@ test('toTheWoods: the search skips the yard and its sites, and never takes its o
   t.deepEqual(w.zones!.woods, [{ x: 60, y: 70, z: 0 }]);
 });
 
+test('toTheWoods: the woods it never got to are not forgotten: a found nearer spot replaces them, else they are kept', async t => {
+  // Dec 5 05:17Z the walk to the birch woods at (-388, 2152), past the leash, came back to the gate in 44 s; the woods
+  // were forgotten, no birch stood within 96, and the shed job waited on 4 birch logs all morning
+  const io = (walk: boolean, found: Record<string, string>) => {
+    const acts: string[] = [];
+    const w = { zones: { woods: [{ x: 160, y: 73, z: 0 }] }, leash: 96 } as unknown as WorldMemory;
+    const ctx = {
+      world: w, progress: () => undefined, s: snap([]), signal: new AbortController().signal,
+      status: async () => ({ inWorld: true, username: 'b', screen: null, position: { x: 0, y: 64, z: 0 } }),
+      call: (async (m: string) => (m === 'world.findBlocks' ? { positions: [] } : {})) as GoalContext['call'],
+      act: async (tool: string, a: Record<string, unknown> = {}) => {
+        acts.push(tool === 'explore' ? `explore ${a.direction}` : tool);
+        if (tool === 'move-to-position') return walk ? { ok: true, text: 'ok' } : { ok: false, text: 'Could not reach (160, 73, 0): no path found.' };
+        return { ok: true, text: tool === 'explore' ? (found[String(a.direction)] ?? 'birch_log not found within 96 blocks') : 'ok' };
+      }
+    };
+    return { acts, w, ctx };
+  };
+  const failed = io(false, {});
+  t.deepEqual(await toTheWoods(failed.ctx, ['birch_log']),
+    { ok: false, text: 'could not get to the woods at (160, 0), and no birch_log within 96 blocks of home nearer' });
+  t.deepEqual(failed.w.zones!.woods, [{ x: 160, y: 73, z: 0 }], 'kept for the next trip');
+  t.is(failed.acts.filter(a => a.startsWith('explore')).length, 4);
+
+  const nearer = io(false, { east: 'Found birch_log at (60, 70, 0), 60 blocks east of where the search began; the bot is at (40, 64, 0).' });
+  t.deepEqual(await toTheWoods(nearer.ctx, ['birch_log']), { ok: true, text: 'found woods east at (60, 0)' });
+  t.deepEqual(nearer.w.zones!.woods, [{ x: 60, y: 70, z: 0 }]);
+
+  // got there and saw no tree: felled, forgotten
+  const felled = io(true, {});
+  t.deepEqual(await toTheWoods(felled.ctx, ['birch_log']), { ok: false, text: 'no birch_log within 96 blocks of home on any side' });
+  t.false('woods' in felled.w.zones!);
+});
+
 test('toTheWoods: a log on the site of a milestone set aside midway is its own, not a tree', async t => {
   // the enchanting room's site, chosen, the room set aside while the band outside the fence is cleared
   const acts: string[] = [];

@@ -1321,9 +1321,13 @@ export async function toTheWoods(ctx: Pick<GoalContext, 'call' | 'act' | 'world'
     ctx.progress?.(`no ${thing} in sight: to the ${what} at (${known.x}, ${known.z})`);
     // (out of the yard by the gate on the way, and home in by one between the sides: yardgates.ts)
     await leaveYard(ctx, known);
-    await ctx.act('move-to-position', { ...known, range: 6, timeoutMs: 150_000 });
+    const went = await ctx.act('move-to-position', { ...known, range: 6, timeoutMs: 150_000 });
     if (await inSight()) return { ok: true, text: `off to the ${what} at (${known.x}, ${known.z})` };
-    delete zones[zone]; // felled, or not there after all: look again
+    // felled, or not there after all: look again. A walk that never got there tells nothing of the trees, and the
+    // woods are kept unless the search finds others (Dec 5 05:17Z the walk to the birch woods at (-388, 2152), past
+    // the leash, came back to the gate in 44 s; they were forgotten, no birch stood within 96, and the shed job waited
+    // on 4 birch logs all morning, "no birch_log within 96 blocks of home on any side" every trip)
+    if (went.ok) delete zones[zone];
   }
   const reach = Math.min(Math.max(ctx.world.leash ?? 96, 48), 160);
   for (const direction of dirs) {
@@ -1343,6 +1347,7 @@ export async function toTheWoods(ctx: Pick<GoalContext, 'call' | 'act' | 'world'
     }
     await goHome(ctx, 300_000).catch(() => undefined);
   }
+  if (zones[zone]?.[0]) return { ok: false, text: `could not get to the ${what} at (${zones[zone][0].x}, ${zones[zone][0].z}), and no ${kinds[0]} within ${reach} blocks of home nearer` };
   return { ok: false, text: `no ${kinds[0]} within ${reach} blocks of home ${dirs.length === WOODS_DIRS.length ? 'on any side' : dirs.join(', ')}` };
 }
 
