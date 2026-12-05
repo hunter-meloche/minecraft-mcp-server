@@ -1928,9 +1928,11 @@ export function registerClientTools(factory: ToolFactory, bridge: BridgeClient, 
       direction: z.enum(['north', 'south', 'east', 'west', 'northeast', 'northwest', 'southeast', 'southwest']).describe('Which way to go (south is +z, east is +x)'),
       maxDistance: z.coerce.number().int().min(16).max(4000).optional().describe('How far to go at most (default: 1000)'),
       step: z.coerce.number().int().min(16).max(256).optional().describe('Blocks per leg (default: 96)'),
-      timeoutMs: z.number().int().min(10000).optional().describe('Give up after this long (default: 900000)')
+      timeoutMs: z.number().int().min(10000).optional().describe('Give up after this long (default: 900000)'),
+      skip: z.array(z.object({ x1: z.number(), z1: z.number(), x2: z.number(), z2: z.number() })).optional()
+        .describe('Areas (x/z, inclusive) whose blocks do not count as found, e.g. the home yard and its builds')
     },
-    async ({ target, direction, maxDistance = 1000, step = 96, timeoutMs = 900_000 }: { target: string; direction: string; maxDistance?: number; step?: number; timeoutMs?: number }) => {
+    async ({ target, direction, maxDistance = 1000, step = 96, timeoutMs = 900_000, skip = [] }: { target: string; direction: string; maxDistance?: number; step?: number; timeoutMs?: number; skip?: { x1: number; z1: number; x2: number; z2: number }[] }) => {
       const name = target.replace(/^minecraft:/, '');
       const dirs: Record<string, [number, number]> = { north: [0, -1], south: [0, 1], east: [1, 0], west: [-1, 0], northeast: [1, -1], northwest: [-1, -1], southeast: [1, 1], southwest: [-1, 1] };
       const [dx, dz] = dirs[direction];
@@ -1946,8 +1948,10 @@ export function registerClientTools(factory: ToolFactory, bridge: BridgeClient, 
           const r = await call<{ entities: EntityInfo[] }>('world.entities', { maxDistance: 96, type: name });
           return r.entities[0]?.position;
         }
-        const r = await call<{ positions: Pos[] }>('world.findBlocks', { block: name, maxDistance: 96, count: 1 });
-        return r.positions[0];
+        // (the nearest few, past the skipped areas: a wood trip's search north saw the shed's birch posts in its own
+        // yard, Dec 5, and took them for the woods)
+        const r = await call<{ positions: Pos[] }>('world.findBlocks', { block: name, maxDistance: 96, count: skip.length ? 24 : 1 });
+        return r.positions.find(p => !skip.some(b => p.x >= b.x1 && p.x <= b.x2 && p.z >= b.z1 && p.z <= b.z2));
       };
       let found = await look();
       let travelled = 0;

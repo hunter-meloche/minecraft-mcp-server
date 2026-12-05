@@ -1301,8 +1301,9 @@ export async function toTheWoods(ctx: Pick<GoalContext, 'call' | 'act' | 'world'
   // a tree, not a log of its own: none in the yard or on a site the yard's projects keep (the storage house is logs)
   const y = ctx.world.yard;
   const sites = [...Object.values(ctx.world.zones ?? {}).flat().filter(b => b.width && b.length), ...reservedSites(ctx.world.progress)];
-  const ours = (p: Pos) => (y && p.x >= y.x1 - 1 && p.x <= y.x2 + 1 && p.z >= y.z1 - 1 && p.z <= y.z2 + 1) ||
-    sites.some(b => p.x >= b.x - 1 && p.x <= b.x + b.width! && p.z >= b.z - 1 && p.z <= b.z + b.length!);
+  const skip = [...(y ? [{ x1: y.x1 - 1, z1: y.z1 - 1, x2: y.x2 + 1, z2: y.z2 + 1 }] : []),
+    ...sites.map(b => ({ x1: b.x - 1, z1: b.z - 1, x2: b.x + b.width!, z2: b.z + b.length! }))];
+  const ours = (p: Pos) => skip.some(b => p.x >= b.x1 && p.x <= b.x2 && p.z >= b.z1 && p.z <= b.z2);
   const inSight = async () => {
     for (const block of kinds) {
       const r = await ctx.call<{ positions: Pos[] }>('world.findBlocks', { block, maxDistance: WOOD_SIGHT, count: 24 }).catch(() => ({ positions: [] as Pos[] }));
@@ -1313,6 +1314,8 @@ export async function toTheWoods(ctx: Pick<GoalContext, 'call' | 'act' | 'world'
   // ownOnly: the logs in sight are the bot's own builds (the storage house's posts), not trees
   if (!ownOnly && await inSight()) return { ok: true, text: '' };
   const zones = (ctx.world.zones ??= {});
+  // (woods remembered on its own ground, from before the search skipped it: looked for again)
+  if (zones[zone]?.[0] && ours(zones[zone][0])) delete zones[zone];
   const known = zones[zone]?.[0];
   if (known) {
     ctx.progress?.(`no ${thing} in sight: to the ${what} at (${known.x}, ${known.z})`);
@@ -1327,10 +1330,12 @@ export async function toTheWoods(ctx: Pick<GoalContext, 'call' | 'act' | 'world'
     ctx.progress?.(`no ${thing} in sight: looking ${direction} for ${kinds[0]}`);
     // out by that side's gate, and from there no further than the reach is from home (explore counts from the gate)
     const left = await exploreReach(ctx, await leaveYard(ctx, direction), reach);
-    const r = left >= EXPLORE_MIN ? await ctx.act('explore', { target: kinds[0], direction, maxDistance: left, step: 32, timeoutMs: 90_000 }) : { ok: false, text: '' };
+    // its own logs are no woods: the search skips the yard and the sites (Dec 5 it went north, "found woods north at
+    // (-535, 2149)", the new shed's 2 birch posts in its yard, mined 0 there and remembered them as the woods)
+    const r = left >= EXPLORE_MIN ? await ctx.act('explore', { target: kinds[0], direction, maxDistance: left, step: 32, timeoutMs: 90_000, skip }) : { ok: false, text: '' };
     const m = /^Found [a-z_]+ at \((-?\d+), (-?\d+), (-?\d+)\)/.exec(r.text);
-    if (m) {
-      const at = { x: Number(m[1]), y: Number(m[2]), z: Number(m[3]) };
+    const at = m ? { x: Number(m[1]), y: Number(m[2]), z: Number(m[3]) } : undefined;
+    if (at && !ours(at)) {
       zones[zone] = [at];
       // explore says so as soon as it sees one, maybe 60 blocks off: Baritone's miner found no path from there
       await ctx.act('move-to-position', { ...at, range: 6, timeoutMs: 150_000 });

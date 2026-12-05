@@ -810,6 +810,32 @@ test('toTheWoods: a tree in sight is enough; else the remembered woods; else eac
   t.is(none.acts.filter(a => a.startsWith('explore')).length, 4);
 });
 
+test('toTheWoods: the search skips the yard and its sites, and never takes its own logs for the woods', async t => {
+  // Dec 5: looking north from the east gate it "found woods north at (-535, 2149)", the new shed's birch posts in its
+  // yard, mined 0 there and remembered them as the woods
+  const acts: { tool: string; a: Record<string, unknown> }[] = [];
+  const w = {
+    zones: { woods: [{ x: 5, y: 64, z: 5 }], storage: [{ x: 30, y: 64, z: 0, width: 5, length: 5 }] }, leash: 96,
+    yard: { x1: -10, z1: -10, x2: 10, z2: 10 }
+  } as unknown as WorldMemory;
+  const ctx = {
+    world: w, progress: () => undefined, s: snap([]), signal: new AbortController().signal,
+    status: async () => ({ inWorld: true, username: 'b', screen: null, position: { x: 0, y: 64, z: 0 } }),
+    call: (async (m: string) => (m === 'world.findBlocks' ? { positions: [{ x: 2, y: 64, z: 2 }] } : {})) as GoalContext['call'],
+    act: async (tool: string, a: Record<string, unknown> = {}) => {
+      acts.push({ tool, a });
+      if (tool !== 'explore') return { ok: true, text: 'ok' };
+      // north: an explore that still reports a log in the yard; east: real trees
+      return { ok: true, text: a.direction === 'north' ? 'Found birch_log at (3, 65, -2), 4 blocks north of where the search began; the bot is at (0, 64, 0).'
+        : a.direction === 'east' ? 'Found birch_log at (60, 70, 0), 60 blocks east of where the search began; the bot is at (40, 64, 0).' : 'No birch_log' };
+    }
+  };
+  t.deepEqual(await toTheWoods(ctx, ['birch_log']), { ok: true, text: 'found woods east at (60, 0)' });
+  t.deepEqual(acts.filter(x => x.tool === 'explore').map(x => x.a.direction), ['north', 'east'], 'the woods remembered in the yard are not walked to');
+  t.deepEqual(acts.find(x => x.tool === 'explore')!.a.skip, [{ x1: -11, z1: -11, x2: 11, z2: 11 }, { x1: 29, z1: -1, x2: 35, z2: 5 }]);
+  t.deepEqual(w.zones!.woods, [{ x: 60, y: 70, z: 0 }]);
+});
+
 test('toTheWoods: a log on the site of a milestone set aside midway is its own, not a tree', async t => {
   // the enchanting room's site, chosen, the room set aside while the band outside the fence is cleared
   const acts: string[] = [];
