@@ -1236,8 +1236,23 @@ export const STOCK: { name: string; want: number; mine: string; counts: RegExp }
   { name: 'granite', want: 0, mine: 'granite', counts: /^granite$/ }
 ];
 
-/** After a trip that found none of something, leave it this long (try the next thing; what's near may be out of reach). */
+/**
+ * After a trip that found none of something, leave it this long (try the next thing; what's near may be out of reach),
+ * and twice as long after each more such trip in a row, up to FRUITLESS_MAX. A flat wait sent the bot out for what
+ * was not there every half hour all day: on Dec 5 the shed job (#25) waited on 4 birch logs, no birch stood within the
+ * leash, and from 08:30Z to 11:20Z twelve wood trips of up to 4.6 min each walked out of all four gates and back
+ * ("no birch_log within 96 blocks of home on any side"), the day "57% busy to no gain".
+ */
 const FRUITLESS_WAIT = 30 * MINUTE;
+const FRUITLESS_MAX = 4 * 60 * MINUTE;
+/** How long a stock item a trip found none of is left alone: by the fruitless trips in a row (fruitless). */
+export const fruitlessWait = (world: WorldMemory, name: string): number =>
+  Math.min(FRUITLESS_WAIT * 2 ** Math.max(0, (world.fruitlessRuns?.[name] ?? 1) - 1), FRUITLESS_MAX);
+/** A trip found none of it: one more in a row. A trip that gets some starts the count again (stock). */
+const fruitless = (world: WorldMemory, name: string, now: number) => {
+  done(world, `fruitless:${name}`, now);
+  (world.fruitlessRuns ??= {})[name] = (world.fruitlessRuns[name] ?? 0) + 1;
+};
 
 /** The kit is waiting on a stock trip (iron for iron gear, coal for torches, ...), and raw ore at home won't do. */
 const gearShort = (s: Snapshot, world: WorldMemory) => stockShort(s, world).some(t => t.gear);
@@ -1274,13 +1289,13 @@ function stockRows(s: Snapshot, world: WorldMemory): { rows: { name: string; sho
 /** How short the home is of each stock item (kit gathering needs on top), most urgent first. */
 export function stockShort(s: Snapshot, world: WorldMemory): { name: string; short: number; mine: string; counts: RegExp; gear: boolean }[] {
   const { rows, rank } = stockRows(s, world);
-  return rows.filter(t => since(world, `fruitless:${t.name}`, s.now) > FRUITLESS_WAIT).sort((a, b) => rank(b) - rank(a));
+  return rows.filter(t => since(world, `fruitless:${t.name}`, s.now) > fruitlessWait(world, t.name)).sort((a, b) => rank(b) - rank(a));
 }
 
 /** What it is short of and leaves alone for now, a trip having found none lately; `until`: when it is tried again. */
 function stockDry(s: Snapshot, world: WorldMemory): { name: string; short: number; until: number }[] {
-  return stockRows(s, world).rows.filter(t => !(since(world, `fruitless:${t.name}`, s.now) > FRUITLESS_WAIT))
-    .map(t => ({ name: t.name, short: t.short, until: (world.lastDone?.[`fruitless:${t.name}`] ?? 0) + FRUITLESS_WAIT }));
+  return stockRows(s, world).rows.filter(t => !(since(world, `fruitless:${t.name}`, s.now) > fruitlessWait(world, t.name)))
+    .map(t => ({ name: t.name, short: t.short, until: (world.lastDone?.[`fruitless:${t.name}`] ?? 0) + fruitlessWait(world, t.name) }));
 }
 
 /** How far round the bot a tree counts as in sight for a wood trip (Baritone's miner finds what's loaded near it). */
@@ -1404,7 +1419,7 @@ export const stock: Goal = {
     if (/_log(,|$)/.test(t.mine)) {
       const woods = await toTheWoods(ctx, t.mine.split(','));
       if (!woods.ok) {
-        done(ctx.world, `fruitless:${t.name}`, ctx.s.now);
+        fruitless(ctx.world, t.name, ctx.s.now);
         await goHome(ctx, 300_000).catch(() => undefined);
         return woods.text;
       }
@@ -1431,7 +1446,8 @@ export const stock: Goal = {
         ctx.progress(r.text.slice(0, 160));
       }
     }
-    if (/nothing gained|in sight outside the home area/.test(r.text)) done(ctx.world, `fruitless:${t.name}`, ctx.s.now);
+    if (/nothing gained|in sight outside the home area/.test(r.text)) fruitless(ctx.world, t.name, ctx.s.now);
+    else if (r.ok && ctx.world.fruitlessRuns?.[t.name]) delete ctx.world.fruitlessRuns[t.name];
     // a project's shortfall is served once per trip: the project works out what's still short when it next runs
     // (left standing, it had the bot fetch 22 more birch logs trip after trip)
     const need = ctx.world.progress?.need;

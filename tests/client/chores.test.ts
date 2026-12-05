@@ -433,6 +433,37 @@ test('stock: a trip that found nothing leaves that resource alone for a while', 
   t.deepEqual(stockShort({ ...s, now: s.now + 31 * 60_000 }, w).map(x => x.name), ['coal']);
 });
 
+test('stock: each fruitless trip in a row doubles the wait (up to 4 h), and a trip that gets some starts it again', async (t) => {
+  // live Dec 5: no birch within the leash, and a wood trip for the shed's 4 birch logs set out every half hour all day
+  const w = world({ chestItems: { '1,64,0': { oak_log: 40, cobblestone: 64, iron_ingot: 20 } } });
+  let mined = 'Stopped after 360s (time limit): nothing gained.';
+  const trip = (now: number) => stock.run({
+    s: { ...snap(gear()), now }, world: w, signal: new AbortController().signal,
+    act: async (tool: string) => ({ ok: true, text: tool === 'mine-blocks' ? mined : 'Home' }),
+    call: (async () => ({})) as GoalContext['call'],
+    status: async () => ({ inWorld: true, username: 'b', screen: null }),
+    progress: () => undefined, gain: () => undefined
+  } as GoalContext);
+  const s = snap(gear());
+  const due = (at: number) => stockShort({ ...s, now: at }, w).map(x => x.name);
+  const M = 60_000;
+  let at = s.now;
+  for (const wait of [30, 60, 120, 240, 240]) {
+    t.deepEqual(due(at), ['coal']);
+    await trip(at);
+    t.deepEqual(due(at + (wait - 1) * M), [], `held ${wait} min`);
+    at += (wait + 1) * M;
+  }
+  t.deepEqual(due(at), ['coal']);
+  mined = 'Mined 12 coal_ore: coal x12.';
+  await trip(at);
+  t.is(w.fruitlessRuns?.coal, undefined);
+  mined = 'Stopped after 360s (time limit): nothing gained.';
+  at += 300 * M;
+  await trip(at);
+  t.deepEqual(due(at + 31 * M), ['coal']);
+});
+
 test('stock: the home\'s own stock is filled to twice its keep, a project\'s need to the need', async (t) => {
   // live 2026-12-01: topped up to exactly 16 coal, the smelter's fuel had it out for 1 to 4 coal 22 times a day
   const s = snap(gear());

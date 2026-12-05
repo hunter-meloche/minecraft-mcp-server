@@ -116,6 +116,8 @@ export interface WorldMemory {
   chestStacks?: Record<string, import('../tools.js').ChestStack[]>;
   /** when (ms) daily chores last ran, by chore */
   lastDone?: Record<string, number>;
+  /** the stock trips in a row that found none of an item, by stock name (chores.ts fruitlessWait: each doubles the wait) */
+  fruitlessRuns?: Record<string, number>;
   /**
    * What the home furnace is cooking (chores.ts smelt): `count` of `item` in its input at `at` (ms), lit, all of it
    * cooked 10.5 s an item on (chores.ts furnaceNow). The smelt loads it and goes, and its next run takes the output
