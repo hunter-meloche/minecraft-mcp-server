@@ -1346,6 +1346,12 @@ export async function toTheWoods(ctx: Pick<GoalContext, 'call' | 'act' | 'world'
   }
   const reach = Math.min(Math.max(ctx.world.leash ?? 96, 48), 160);
   for (const direction of dirs) {
+    // a side looked along lately and found bare is not looked along again: a trip stopped midway (the pens, the farm,
+    // the evening) began the whole search again from the north, and on Dec 5 seven of the wood trips for the shed's
+    // birch were stopped after one to three sides, each walking the same bare sides, none of them counted fruitless.
+    // (The woods only: the cane search goes one side a run in turn, with waits of its own: cane.ts)
+    const looked = zone === 'woods' ? `looked:${zone}:${kinds[0]}:${direction}` : undefined;
+    if (looked && since(ctx.world, looked, ctx.s.now) < FRUITLESS_WAIT) continue;
     ctx.progress?.(`no ${thing} in sight: looking ${direction} for ${kinds[0]}`);
     // out by that side's gate, and from there no further than the reach is from home (explore counts from the gate)
     const left = await exploreReach(ctx, await leaveYard(ctx, direction), reach);
@@ -1360,6 +1366,7 @@ export async function toTheWoods(ctx: Pick<GoalContext, 'call' | 'act' | 'world'
       await ctx.act('move-to-position', { ...at, range: 6, timeoutMs: 150_000 });
       return { ok: true, text: `found ${what} ${direction} at (${at.x}, ${at.z})` };
     }
+    if (looked) done(ctx.world, looked, ctx.s.now);
     await goHome(ctx, 300_000).catch(() => undefined);
   }
   if (zones[zone]?.[0]) return { ok: false, text: `could not get to the ${what} at (${zones[zone][0].x}, ${zones[zone][0].z}), and no ${kinds[0]} within ${reach} blocks of home nearer` };

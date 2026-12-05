@@ -901,6 +901,38 @@ test('toTheWoods: the woods it never got to are not forgotten: a found nearer sp
   t.false('woods' in felled.w.zones!);
 });
 
+test('toTheWoods: a trip stopped midway does not look along the sides it found bare again for 30 min', async t => {
+  // Dec 5: seven wood trips for the shed's birch were stopped after one to three sides (the pens, the farm, the
+  // evening), and each began the search again from the north
+  const acts: string[] = [];
+  const stop = new AbortController();
+  const w = { zones: {}, leash: 96 } as unknown as WorldMemory;
+  const ctx = (now: number, signal: AbortSignal) => ({
+    world: w, progress: () => undefined, s: { ...snap([]), now }, signal,
+    status: async () => ({ inWorld: true, username: 'b', screen: null, position: { x: 0, y: 64, z: 0 } }),
+    call: (async (m: string) => (m === 'world.findBlocks' ? { positions: [] } : {})) as GoalContext['call'],
+    act: async (tool: string, a: Record<string, unknown> = {}) => {
+      if (tool === 'explore') {
+        acts.push(String(a.direction));
+        // the pens stop the trip as it sets out along the third side
+        if (acts.length === 3 && !stop.signal.aborted) { stop.abort(); throw new Error('aborted'); }
+        return { ok: true, text: 'birch_log not found within 96 blocks' };
+      }
+      return { ok: true, text: 'ok' };
+    }
+  });
+  const now = snap([]).now;
+  await t.throwsAsync(toTheWoods(ctx(now, stop.signal), ['birch_log']), { message: 'aborted' });
+  t.deepEqual(acts, ['north', 'east', 'south']);
+  acts.length = 0;
+  t.deepEqual(await toTheWoods(ctx(now + 60_000, new AbortController().signal), ['birch_log']),
+    { ok: false, text: 'no birch_log within 96 blocks of home on any side' });
+  t.deepEqual(acts, ['south', 'west'], 'the bare north and east left out');
+  acts.length = 0;
+  await toTheWoods(ctx(now + 30 * 60_000 + 30_000, new AbortController().signal), ['birch_log']);
+  t.deepEqual(acts, ['north', 'east'], 'looked along again once the wait is up');
+});
+
 test('toTheWoods: a log on the site of a milestone set aside midway is its own, not a tree', async t => {
   // the enchanting room's site, chosen, the room set aside while the band outside the fence is cleared
   const acts: string[] = [];
